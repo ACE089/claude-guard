@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClaudeGuard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell is-launch" id="appShell">
+    <!-- Top Bar (macOS titlebar drag region) -->
+    <header class="topbar" data-drag>
+      <div class="topbar-left">
+        <div class="traffic-spacer"></div>
+        <div class="brand-mark" id="brandMark" title="ClaudeGuard">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <nav class="nav-tabs" aria-label="主导航">
+          <button type="button" class="nav-tab active" data-tab="launch">启动</button>
+          <button type="button" class="nav-tab" data-tab="route">路由</button>
+          <button type="button" class="nav-tab" data-tab="diagnose">
+            <span>诊断</span>
+            <span class="nav-dot hidden" id="navDiagnoseDot"></span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="rules">规则</button>
+          <button type="button" class="nav-tab" data-tab="logs">日志</button>
+          <button type="button" class="nav-tab" data-tab="settings">配置</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="pill-btn" id="btnEmergencyPause" title="一键熔断：立即切断全部活跃外网隧道">
+          <span class="dot dot-green" id="pauseDot"></span>
+          <span id="pauseLabel">紧急暂停</span>
+        </button>
+        <button type="button" class="pill-btn" id="btnMaskToggle" title="隐藏敏感出口 IP 后两段">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span id="maskLabel">打码</span>
+        </button>
+        <button type="button" class="icon-btn" id="btnRefresh" title="立即刷新状态">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Single-line Live Status Subheader (hidden on Launchpad tab) -->
+    <div class="subheader" id="appSubheader">
+      <div class="subheader-left">
+        <span class="page-title" id="pageTitle">路由</span>
+        <span class="sub-sep"></span>
+        <span class="live-status" id="liveStatus">
+          <span class="dot dot-amber" id="liveStatusDot"></span>
+          <span id="liveStatusText">正在初始化守卫核心与出口租约...</span>
+        </span>
+      </div>
+      <div class="subheader-right">
+        <span class="chip chip-neutral" id="coreModeChip">独立核心</span>
+        <span class="chip chip-neutral" id="modeBadge">严格模式</span>
+        <span class="gate-pill gate-pending" id="gatePill">检测中</span>
+      </div>
+    </div>
+
+    <!-- Conditional Compact Notices -->
+    <div class="notice-stack" id="noticeStack">
+      <div class="notice-banner hidden" id="driftBanner">
+        <span class="dot dot-amber"></span>
+        <span class="notice-text"><strong>宿主机 Clash 规则漂移</strong> · <span id="driftBannerText"></span></span>
+        <button type="button" class="notice-link" data-jump="rules">查看规则 &rsaquo;</button>
+      </div>
+      <div class="notice-banner hidden" id="pendingBanner">
+        <span class="dot dot-amber"></span>
+        <span class="notice-text"><strong>Script.js 已更新</strong> · 请在 Clash Verge 刷新订阅卡片以同步宿主机兜底规则</span>
+      </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="main-content">
+
+      <!-- ==================== TAB 1: 启动 (Claude Cage-style Launchpad) ==================== -->
+      <section class="tab-panel active" id="tab-launch">
+        <div class="launchpad">
+          <!-- Brand Focus -->
+          <div class="launch-hero">
+            <div class="launch-emblem" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+            </div>
+            <h1 class="launch-title">ClaudeGuard</h1>
+            <button type="button" class="launch-status-pill is-pending" id="launchStatusPill" data-jump="route" title="点击查看路由拓扑">
+              <span class="dot dot-amber" id="launchStatusDot"></span>
+              <span id="launchStatusText">正在校验出口与安全租约...</span>
+            </button>
+          </div>
+
+          <!-- Target Segmented Selector -->
+          <div class="launch-segment" id="launchTargetSeg" role="radiogroup" aria-label="选择启动客户端">
+            <button type="button" class="launch-seg-btn active" data-target="cli" aria-checked="true">Claude Code</button>
+            <button type="button" class="launch-seg-btn" data-target="browser" aria-checked="false">隔离浏览器</button>
+            <button type="button" class="launch-seg-btn" data-target="desktop" aria-checked="false">Desktop</button>
+          </div>
+
+          <!-- Single Centered Floating Launch Card -->
+          <div class="launch-card">
+            <div class="launch-card-left">
+              <!-- Icon swaps cleanly per selected target -->
+              <div class="launch-icon-box" id="launchIconCli">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5"/>
+                  <line x1="12" y1="19" x2="20" y2="19"/>
+                </svg>
+              </div>
+              <div class="launch-icon-box hidden" id="launchIconBrowser">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/>
+                  <line x1="2" y1="12" x2="22" y2="12"/>
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+                </svg>
+              </div>
+              <div class="launch-icon-box hidden" id="launchIconDesktop">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2.5"/>
+                  <line x1="8" y1="21" x2="16" y2="21"/>
+                  <line x1="12" y1="17" x2="12" y2="21"/>
+                </svg>
+              </div>
+
+              <!-- Info + minimal inline control -->
+              <div class="launch-card-info">
+                <div class="launch-card-head">
+                  <span class="launch-card-name" id="launchCardName">Claude Code CLI</span>
+                  <span class="status-pill" id="launchTargetPill">检测中</span>
+                </div>
+
+                <!-- Mode A: Claude Code workdir -->
+                <div class="launch-inline-ctrl" id="launchCtrlCli">
+                  <input class="field-input launch-workdir-input" id="claudeWorkDirInput" type="text" placeholder="工作目录，默认 ~" />
+                </div>
+
+                <!-- Mode B: Isolated Browser switcher -->
+                <div class="launch-inline-ctrl hidden" id="launchCtrlBrowser">
+                  <div class="mini-segmented" id="launchBrowserSeg" role="radiogroup" aria-label="选择隔离浏览器">
+                    <button type="button" class="mini-seg-btn active" data-browser="edge" aria-checked="true">Edge</button>
+                    <button type="button" class="mini-seg-btn" data-browser="chrome" aria-checked="false">Chrome</button>
+                  </div>
+                  <span class="launch-meta-tag">独立 Profile · 禁 QUIC</span>
+                </div>
+
+                <!-- Mode C: Claude Desktop concise status -->
+                <div class="launch-inline-ctrl hidden" id="launchCtrlDesktop">
+                  <span class="launch-meta-tag" id="launchDesktopStatusText">检测中</span>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="launch-primary-btn" id="btnLaunchPrimary">启动 Claude Code</button>
+          </div>
+
+          <!-- Inline Launch Feedback -->
+          <div class="launch-feedback hidden" id="quickLaunchFeedback"></div>
+
+          <!-- Ultra-subtle Quick Links -->
+          <div class="launch-links">
+            <button type="button" class="launch-link-btn" data-jump="route">查看路由拓扑 &rsaquo;</button>
+            <span class="launch-link-sep">&middot;</span>
+            <button type="button" class="launch-link-btn" data-jump="diagnose">快速安全体检 &rsaquo;</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: 路由 (Pure Topology + Metrics + Trace) ==================== -->
+      <section class="tab-panel" id="tab-route">
+        <!-- Hero Flow & KPI Card -->
+        <div class="card">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">守卫链路</span>
+              <span class="chip chip-mono" id="heroCoreChip">独立核心</span>
+              <span class="chip hidden" id="heroTunChip">TUN 绕过</span>
+            </div>
+            <div class="card-bar-right">
+              <button type="button" class="btn-subtle btn-sm" id="btnTestExit">复检出口</button>
+              <button type="button" class="btn-subtle btn-sm" id="btnOverviewSync">同步节点</button>
+            </div>
+          </div>
+
+          <!-- 3-Node Flow -->
+          <div class="flow-diagram">
+            <!-- Node 1: Client -->
+            <div class="flow-node">
+              <div class="node-head">
+                <span class="node-icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="20" height="14" rx="2"/>
+                    <line x1="8" y1="21" x2="16" y2="21"/>
+                    <line x1="12" y1="17" x2="12" y2="21"/>
+                  </svg>
+                </span>
+                <span class="dot dot-green" id="clientDot"></span>
+                <span class="node-title">客户端接入</span>
+              </div>
+              <div class="node-value" id="clientSubText">隔离浏览器 · CLI · Desktop</div>
+              <div class="node-chips">
+                <span class="mini-chip">HTTP / SOCKS5</span>
+                <span class="mini-chip" id="clientTunnelChip">0 隧道</span>
+              </div>
+            </div>
+
+            <div class="flow-connector">
+              <span class="connector-line"></span>
+              <span class="connector-arrow"></span>
+            </div>
+
+            <!-- Node 2: Guard Gateway -->
+            <div class="flow-node flow-node-center">
+              <div class="center-top">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <path d="m9 12 2 2 4-4"/>
+                </svg>
+                <span class="center-name">守卫网关</span>
+              </div>
+              <div class="center-addr" id="gatewayAddr">127.0.0.1:17899</div>
+              <button type="button" class="center-pill" id="btnToggleStrictCenter" title="点击切换严格白名单 / 兼容模式">严格白名单 &rsaquo;</button>
+            </div>
+
+            <div class="flow-connector">
+              <span class="connector-line"></span>
+              <span class="connector-end-dot" id="exitEndDot"></span>
+            </div>
+
+            <!-- Node 3: Isolated Core / Residential Exit -->
+            <div class="flow-node flow-node-exit">
+              <div class="node-head">
+                <span class="dot dot-amber" id="exitDot"></span>
+                <span class="node-title node-truncate" id="exitNodeName">加载中...</span>
+                <span class="mini-chip mini-chip-mono" id="exitProtoChip">:17898</span>
+              </div>
+              <div class="node-chips" id="exitMetaChips">
+                <span class="mini-chip" id="physIfaceChip">网卡检测中</span>
+                <span class="mini-chip" id="dialerGroupChip">中转 -</span>
+              </div>
+              <div class="node-anchor" id="exitAnchorText">出口检测中...</div>
+            </div>
+          </div>
+
+          <!-- Inline Overview Feedback -->
+          <div class="inline-feedback hidden" id="overviewFeedback"></div>
+
+          <!-- 4-Column KPI Row -->
+          <div class="kpi-grid">
+            <div class="kpi-tile">
+              <div class="kpi-label">安全租约</div>
+              <div class="kpi-value" id="statLease">--s</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label">家宽放行</div>
+              <div class="kpi-value kpi-ok" id="statAllowed">0</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label">已拦截绕过</div>
+              <div class="kpi-value kpi-danger" id="statBlocked">0</div>
+            </div>
+            <div class="kpi-tile">
+              <div class="kpi-label">活跃隧道</div>
+              <div class="kpi-value" id="statTunnels">0</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recent Decision Trace (Latest 4 events) -->
+        <div class="card mt-12">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">最近决策</span>
+            </div>
+            <div class="card-bar-right">
+              <button type="button" class="link-btn" data-jump="diagnose">安全体检 &rsaquo;</button>
+              <button type="button" class="link-btn" data-jump="logs">全部日志 &rsaquo;</button>
+            </div>
+          </div>
+          <ul class="trace-list" id="latestTraceList">
+            <li class="trace-empty">暂无最近动态</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: 诊断 ==================== -->
+      <section class="tab-panel" id="tab-diagnose">
+        <!-- Card A: Security Audit (3-Tier) -->
+        <div class="card">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">安全体检</span>
+              <span class="status-pill" id="auditSummaryBadge">待运行</span>
+            </div>
+            <div class="card-bar-right">
+              <button type="button" class="btn-primary btn-sm" id="btnRunAudit">运行体检</button>
+            </div>
+          </div>
+
+          <!-- Passive System Health Snapshot -->
+          <div class="health-strip" id="passiveHealthStrip">
+            <div class="health-tile">
+              <div class="health-k">TUN 模式</div>
+              <div class="health-v" id="healthTunVal">检测中</div>
+            </div>
+            <div class="health-tile">
+              <div class="health-k">UDP / STUN</div>
+              <div class="health-v" id="healthUdpVal">检测中</div>
+            </div>
+            <div class="health-tile">
+              <div class="health-k">Claude Desktop</div>
+              <div class="health-v" id="healthDesktopVal">检测中</div>
+            </div>
+            <div class="health-tile">
+              <div class="health-k">Mihomo 内核</div>
+              <div class="health-v" id="healthKernelVal">检测中</div>
+            </div>
+          </div>
+
+          <div class="inline-feedback hidden" id="auditActionFeedback"></div>
+
+          <!-- 3-Tier Audit Output -->
+          <div class="audit-tiers" id="auditTiersContainer">
+            <div class="empty-compact">点击「运行体检」执行双源出口校验、UDP/IPv6 阻断、环境加固与边界检查。</div>
+          </div>
+        </div>
+
+        <!-- Card B: 403 Connectivity Attribution -->
+        <div class="card mt-12">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">403 连通归因</span>
+              <span class="status-pill" id="diagnoseMetaBadge">待诊断</span>
+            </div>
+            <div class="card-bar-right">
+              <button type="button" class="btn-primary btn-sm" id="btnRunDiagnose">开始诊断</button>
+            </div>
+          </div>
+
+          <div id="diagnoseResultContainer">
+            <div class="empty-compact">点击「开始诊断」，通过守卫出口分层排查网络信誉、Cloudflare Bot/UA 挑战、账号状态与用量额度。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: 规则 ==================== -->
+      <section class="tab-panel" id="tab-rules">
+        <!-- Card A: Gateway Whitelist -->
+        <div class="card">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">网关白名单</span>
+              <span class="chip chip-neutral" id="whitelistCountBadge">0 域名</span>
+              <span class="help-tip" title="严格模式下，127.0.0.1:17899 仅放行以下域名后缀并经同一家宽出口转发">?</span>
+            </div>
+          </div>
+
+          <div class="domain-add-row">
+            <input class="field-input flex-1" id="newDomainInput" type="text" placeholder="输入域名后缀，如 api.anthropic.com" />
+            <button type="button" class="btn-primary btn-sm" id="btnAddDomain">添加</button>
+          </div>
+
+          <div class="domain-chips" id="domainChips"></div>
+
+          <div class="divider"></div>
+
+          <div class="sub-toggle-bar">
+            <div class="row-label-wrap">
+              <span class="row-label">放行 CLI 开发工具依赖</span>
+              <span class="help-tip" title="允许 GitHub / npm / PyPI 等依赖域名同走家宽出口，防止 CLI 拉包被严格模式拦截或分裂 IP">?</span>
+              <span class="chip chip-neutral" id="devToolCountBadge">0 域名</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgAllowDevToolsRules" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="domain-chips mt-8" id="devToolDomainChips"></div>
+        </div>
+
+        <!-- Card B: Host Fallback (Clash Script.js & Browser WebRTC Policy) -->
+        <div class="card mt-12">
+          <div class="card-bar">
+            <div class="card-bar-left">
+              <span class="card-title">宿主机兜底</span>
+              <span class="chip chip-neutral">Clash Script.js · 浏览器策略</span>
+              <span class="help-tip" title="独立核心与隔离浏览器不依赖此处；仅用于为宿主机普通浏览器提供二次防泄露兜底">?</span>
+            </div>
+            <div class="card-bar-right">
+              <button type="button" class="btn-primary btn-sm" id="btnSaveScript">保存 Script.js</button>
+            </div>
+          </div>
+
+          <div class="rules-grid-2">
+            <label class="rule-toggle-card">
+              <div class="row-label-wrap">
+                <span class="row-label">阻断 WebRTC STUN/TURN UDP</span>
+                <span class="help-tip" title="拦截 3478/5349/19302 端口及 stun/turn 域名关键词 UDP">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="flagBlockWebRtc" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="rule-toggle-card">
+              <div class="row-label-wrap">
+                <span class="row-label">阻断 QUIC (UDP 443) 与 IPv6</span>
+                <span class="help-tip" title="强制 Claude / AI 域名降级走 TCP IPv4 TLS">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="flagBlockQuic" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="rule-toggle-card">
+              <div class="row-label-wrap">
+                <span class="row-label">Claude 全进程强制链式家宽</span>
+                <span class="help-tip" title="使用 (?i)^claude 覆盖 Claude Desktop 与 CLI 进程，丢弃 UDP">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="flagForceDesktop" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="rule-toggle-card">
+              <div class="row-label-wrap">
+                <span class="row-label">飞书 / Lark 直连前置</span>
+                <span class="help-tip" title="置于 UDP 拦截规则之前，避免国内视频会议被误伤">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="flagPrependDirect" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="divider"></div>
+
+          <!-- Browser WebRTC Policy Strip -->
+          <div class="policy-strip">
+            <div class="policy-left">
+              <span class="row-label">浏览器 WebRTC 锁定</span>
+              <span class="help-tip" title="写入 macOS defaults 强制 WebRtcIPHandling=disable_non_proxied_udp（重启对应浏览器生效）">?</span>
+              <span class="status-pill" id="edgePolicyPill">Edge 检测中</span>
+              <span class="status-pill" id="chromePolicyPill">Chrome 检测中</span>
+            </div>
+            <div class="policy-actions">
+              <button type="button" class="btn-subtle btn-xs" id="btnEnableEdgeLock">锁定 Edge</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnResetEdgeLock">恢复 Edge</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnEnableChromeLock">锁定 Chrome</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnResetChromeLock">恢复 Chrome</button>
+            </div>
+          </div>
+
+          <div class="inline-feedback hidden" id="rulesFeedback"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: 日志 ==================== -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="card">
+          <div class="toolbar">
+            <div class="filter-pills" id="logFilters">
+              <button type="button" class="filter-pill active" data-filter="all">全部</button>
+              <button type="button" class="filter-pill" data-filter="blocked">已阻止</button>
+              <button type="button" class="filter-pill" data-filter="allowed">家宽放行</button>
+              <button type="button" class="filter-pill" data-filter="webrtc">WebRTC / UDP</button>
+              <button type="button" class="filter-pill" data-filter="browser">浏览器</button>
+              <button type="button" class="filter-pill" data-filter="claude-code">Claude Code</button>
+              <button type="button" class="filter-pill" data-filter="claude-desktop">Desktop</button>
+            </div>
+            <div class="toolbar-right">
+              <input class="field-input log-search" id="logSearch" type="search" placeholder="筛选域名、进程或原因..." />
+              <button type="button" class="btn-subtle btn-sm" id="btnClearLogs">清空</button>
+            </div>
+          </div>
+          <div class="log-list" id="logList">
+            <div class="empty-compact">暂无拦截或放行记录</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: 配置 ==================== -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="inline-feedback hidden mb-12" id="settingsFeedback"></div>
+
+        <!-- Section 1: Proxy Core & Nodes -->
+        <div class="settings-section">
+          <div class="settings-section-title">代理核心与节点</div>
+          <div class="card card-flush">
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">独立 Mihomo 模式</span>
+                <span class="help-tip" title="由 ClaudeGuard 独立运行专用核心并冻结节点快照，不受宿主机 Clash 切订阅/直连影响">?</span>
+                <span class="status-pill" id="coreRuntimeChip">检测中</span>
+              </div>
+              <div class="setting-right">
+                <label class="switch">
+                  <input type="checkbox" id="cfgUseIsolatedCore" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">Mihomo 内核</span>
+                <span class="status-pill" id="kernelStatusChip">检测中</span>
+              </div>
+              <div class="setting-right">
+                <button type="button" class="btn-subtle btn-sm" id="btnInstallKernel">下载内置内核</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">代理来源</span>
+                <span class="chip chip-neutral" id="sourceCountChip">扫描中</span>
+              </div>
+              <div class="setting-right">
+                <select class="field-select" id="cfgProxySourceApp">
+                  <option value="auto">自动识别 (auto)</option>
+                </select>
+                <button type="button" class="btn-subtle btn-sm" id="btnRefreshSources" title="重新扫描本机代理客户端配置">重扫</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">住宅出口节点</span>
+                <span class="chip chip-neutral" id="selectedNodeKindBadge">住宅</span>
+              </div>
+              <div class="setting-right setting-right-wrap">
+                <select class="field-select field-select-wide" id="cfgResidentialNodeSelect"></select>
+                <input class="field-input field-input-sm hidden" id="cfgResidentialNodeCustom" type="text" placeholder="输入精确节点名" />
+                <button type="button" class="btn-subtle btn-sm hidden" id="btnApplyCustomNode">应用</button>
+                <button type="button" class="btn-subtle btn-sm" id="btnSyncCoreSettings">同步快照</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">物理网卡绑定</span>
+                <span class="help-tip" title="自动兼容 TUN：检测到 Fake-IP TUN 时绑物理口绕过，检测到普通 VPN 时放开兼容">?</span>
+                <span class="chip chip-mono" id="nicBindStatusChip">-</span>
+              </div>
+              <div class="setting-right">
+                <div class="segmented" id="segBindIface" role="radiogroup" aria-label="物理网卡绑定策略">
+                  <button type="button" class="seg-btn active" data-value="auto">自动兼容 TUN</button>
+                  <button type="button" class="seg-btn" data-value="always">始终绑定</button>
+                  <button type="button" class="seg-btn" data-value="off">关闭</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Exit Anchoring -->
+        <div class="settings-section">
+          <div class="settings-section-title">出口锚定</div>
+          <div class="card card-flush">
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">锚定模式</span>
+                <span class="help-tip" title="始终强制拦截中国大陆出口；静态模式下出口 IP 发生漂移即立刻 Fail-Closed 熔断">?</span>
+              </div>
+              <div class="setting-right">
+                <div class="segmented" id="segExitMode" role="radiogroup" aria-label="出口锚定模式">
+                  <button type="button" class="seg-btn active" data-value="static">静态 IP 锚定</button>
+                  <button type="button" class="seg-btn" data-value="dynamic">动态非大陆</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">当前锚点</span>
+                <span class="chip chip-mono" id="anchorValueChip">未绑定</span>
+                <span class="chip chip-neutral" id="cnCidrChip">CN 网段库</span>
+              </div>
+              <div class="setting-right">
+                <button type="button" class="btn-primary btn-sm" id="btnReanchorSettings">双源重新锚定</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 3: Gateway & Environment Hardening -->
+        <div class="settings-section">
+          <div class="settings-section-title">网关与环境加固</div>
+          <div class="card card-flush">
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">严格白名单模式</span>
+                <span class="help-tip" title="Fail-Closed：非白名单域名、租约到期或核心异常时直接 403 阻止，绝不降级">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgStrictMode" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">CLI 环境变量与时区对齐</span>
+                <span class="help-tip" title="启动 CLI 时清理冲突的 API/AWS/OTEL 变量，并自动对齐出口时区与 en_US.UTF-8">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgHardenCliEnv" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">禁用非必要遥测流量</span>
+                <span class="help-tip" title="向 Claude Code 注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgDisableTelemetry" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">仅允许回环 MCP</span>
+                <span class="help-tip" title="仅放行 127.0.0.1 / localhost / ::1 本地 MCP，拦截局域网与保留元数据段">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgAllowLocalMcp" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">宿主机看门狗自动断连</span>
+                <span class="help-tip" title="巡检宿主机 Clash 连接，发现普通浏览器绕过家宽时立即 DELETE 断开">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgAutoKill" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
+                <span class="row-label">敏感 IP 打码</span>
+                <span class="help-tip" title="界面中隐藏出口 IP 后两段，便于截图或录屏分享">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgMaskSensitive" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Section 4: CLI Command & Device Identity -->
+        <div class="settings-section">
+          <div class="settings-section-title">终端命令与本机设备码</div>
+          <div class="card card-flush">
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">本机设备码</span>
+                <span class="help-tip" title="轮换 ~/.claude.json 中的 userID / machineID（自动备份且不动登录态），需先退出运行中的 CLI">?</span>
+                <span class="chip chip-mono" id="identityHashChip">检测中</span>
+                <span class="status-pill" id="identityStatusPill">检测中</span>
+              </div>
+              <div class="setting-right">
+                <button type="button" class="btn-subtle btn-sm" id="btnRotateIdentity">安全轮换</button>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-col">
+              <div class="setting-row-top">
+                <div class="setting-left">
+                  <span class="row-label"><code>claudeg</code> 快捷命令</span>
+                  <span class="help-tip" title="写入 ~/.zshrc 安全函数（含大小写代理、包管理器代理与环境清理）">?</span>
+                </div>
+                <div class="setting-right">
+                  <button type="button" class="btn-subtle btn-sm" id="btnCopyClaudeCmd">复制命令</button>
+                  <button type="button" class="btn-primary btn-sm" id="btnInstallAlias">写入 ~/.zshrc</button>
+                </div>
+              </div>
+              <details class="cmd-details">
+                <summary>查看完整终端启动命令</summary>
+                <pre class="code-box" id="claudeCodeCmd">HTTP_PROXY=http://127.0.0.1:17899 HTTPS_PROXY=http://127.0.0.1:17899 ALL_PROXY=http://127.0.0.1:17899 NO_PROXY=127.0.0.1,localhost,::1 claude</pre>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Floating Toast -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
