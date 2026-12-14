@@ -34,3 +34,4 @@ Script.check.js
 clash-verge.yaml
 verge.yaml
 .claude/settings.local.json
+host-settings.json

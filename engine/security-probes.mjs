@@ -5,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { evaluateExitPolicy } from "./exit-policy.mjs";
+import { findApp } from "./runtime-paths.mjs";
 import {
   probeTunMode,
   probeUdpLeaks,
-  probeClaudeDesktop,
-  probeDeviceIdentity
+  probeClaudeDesktop
 } from "./system-probes.mjs";
 
 function formatBytes(bytes) {
@@ -172,6 +172,12 @@ function makeCheck({ id, name, status, tier, detail, action = null }) {
   return { id, name, status, tier, detail, action };
 }
 
+function coreRouteText(coreStatus) {
+  return coreStatus.relayRequired === false
+    ? `普通代理（出口 ${coreStatus.chainGroupNow}）`
+    : `链式 ${coreStatus.chainGroupNow} ← 中转 ${coreStatus.relayGroupNow}`;
+}
+
 export async function runFullSecurityAudit({
   config = {},
   isolatedCore,
@@ -256,7 +262,7 @@ export async function runFullSecurityAudit({
           name: "独立 Mihomo 核心与物理网卡解耦",
           status: "pass",
           tier: "hardened",
-          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，直绑物理口 ${coreStatus.physicalInterface}${coreStatus.hardwarePort ? ` (${coreStatus.hardwarePort})` : ""}，${tunLabel}，链式 ${coreStatus.chainGroupNow} ← 中转 ${coreStatus.relayGroupNow}`
+          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，直绑物理口 ${coreStatus.physicalInterface}${coreStatus.hardwarePort ? ` (${coreStatus.hardwarePort})` : ""}，${tunLabel}，${coreRouteText(coreStatus)}`
         }));
       } else if (!ifaceBound && tun.active) {
         checks.push(makeCheck({
@@ -273,7 +279,7 @@ export async function runFullSecurityAudit({
           name: "独立 Mihomo 核心与物理网卡解耦",
           status: "pass",
           tier: "hardened",
-          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，检测到 ${tunLabel}，已按兼容策略放开物理口绑定（${coreStatus.ifaceBindReason || "避免破坏普通 VPN 路由"}），链式 ${coreStatus.chainGroupNow} ← 中转 ${coreStatus.relayGroupNow}`
+          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，检测到 ${tunLabel}，已按兼容策略放开物理口绑定（${coreStatus.ifaceBindReason || "避免破坏普通 VPN 路由"}），${coreRouteText(coreStatus)}`
         }));
       } else if (!ifaceBound && config.bindPhysicalIfaceMode === "off") {
         checks.push(makeCheck({
@@ -281,7 +287,7 @@ export async function runFullSecurityAudit({
           name: "独立 Mihomo 核心与物理网卡解耦",
           status: "pass",
           tier: "hardened",
-          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，物理网卡绑定已手动关闭（${tunLabel}），链式 ${coreStatus.chainGroupNow} ← 中转 ${coreStatus.relayGroupNow}`
+          detail: `核心在线 (${coreStatus.version || "mihomo"}${kernelTag})，物理网卡绑定已手动关闭（${tunLabel}），${coreRouteText(coreStatus)}`
         }));
       } else {
         checks.push(makeCheck({
@@ -459,7 +465,7 @@ export async function runFullSecurityAudit({
       name: "CLI 环境变量与非必要遥测加固",
       status: "pass",
       tier: "hardened",
-      detail: "已开启 CLI 环境清洗（剔除串号/云凭据/OTEL 变量 + 出口时区与 en_US 对齐）并启用 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+      detail: "已开启 CLI 环境清洗（剔除串号/云凭据/OTEL 变量 + 出口时区与系统语言对齐）并启用 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
     }));
   } else {
     const missingItems = [];
@@ -526,8 +532,8 @@ export async function runFullSecurityAudit({
         : Promise.resolve({ edge: "unknown", chrome: "unknown" })
     ]);
 
-    const edgeInstalled = fs.existsSync("/Applications/Microsoft Edge.app");
-    const chromeInstalled = fs.existsSync("/Applications/Google Chrome.app");
+    const edgeInstalled = Boolean(findApp("Microsoft Edge"));
+    const chromeInstalled = Boolean(findApp("Google Chrome"));
     const edgeLocked = browserPolicy?.edge === "disable_non_proxied_udp";
     const chromeLocked = browserPolicy?.chrome === "disable_non_proxied_udp";
 
@@ -646,45 +652,7 @@ export async function runFullSecurityAudit({
     action: null
   }));
 
-  // 10. Boundary 2: Device identity state (~/.claude.json)
-  let identity = {
-    exists: false,
-    path: path.join(os.homedir(), ".claude.json"),
-    userID: null,
-    machineID: null,
-    userIdShort: null,
-    machineIdShort: null,
-    hasOauthAccount: false,
-    email: null,
-    claudeRunning: false
-  };
-  try {
-    identity = probeDeviceIdentity() || identity;
-  } catch {}
-
-  const canRotateIdentity = Boolean(identity.exists && !identity.claudeRunning);
-  let identityDetail;
-  if (!identity.exists) {
-    identityDetail = "未检测到 ~/.claude.json，本机尚无 Claude Code 持久化设备标识（userID / machineID）。";
-  } else {
-    const idSummary = `userID=${identity.userIdShort || "无"} · machineID=${identity.machineIdShort || "无"}`;
-    const oauthSummary = identity.hasOauthAccount ? "已绑定 OAuth 账号（轮换时自动保留）" : "未绑定 OAuth 账号";
-    const runNote = identity.claudeRunning
-      ? "检测到 Claude Code 正在运行，请先退出全部 CLI 会话后再轮换设备码。"
-      : "可按需安全轮换（仅重置 userID/machineID 并备份原文件）。";
-    identityDetail = `~/.claude.json：${idSummary}，${oauthSummary}。${runNote}`;
-  }
-
-  checks.push(makeCheck({
-    id: "boundary-device-identity",
-    name: "设备身份码状态 (~/.claude.json)",
-    status: "info",
-    tier: "boundary",
-    detail: identityDetail,
-    action: canRotateIdentity ? { kind: "rotate-identity", label: "轮换设备码" } : null
-  }));
-
-  // 11. Boundary 3: OS kernel profile & account primary key boundary
+  // 10. Boundary 2: OS kernel profile & account primary key boundary
   checks.push(makeCheck({
     id: "boundary-kernel-account",
     name: "内核画像与账号主键边界",

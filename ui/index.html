@@ -229,7 +229,7 @@
                 </svg>
                 <span class="center-name">守卫网关</span>
               </div>
-              <div class="center-addr" id="gatewayAddr">127.0.0.1:17899</div>
+              <div class="center-addr" id="gatewayAddr">127.0.0.1:-</div>
               <button type="button" class="center-pill" id="btnToggleStrictCenter" title="点击切换严格白名单 / 兼容模式">严格白名单 &rsaquo;</button>
             </div>
 
@@ -243,7 +243,7 @@
               <div class="node-head">
                 <span class="dot dot-amber" id="exitDot"></span>
                 <span class="node-title node-truncate" id="exitNodeName">加载中...</span>
-                <span class="mini-chip mini-chip-mono" id="exitProtoChip">:17898</span>
+                <span class="mini-chip mini-chip-mono" id="exitProtoChip">:-</span>
               </div>
               <div class="node-chips" id="exitMetaChips">
                 <span class="mini-chip" id="physIfaceChip">网卡检测中</span>
@@ -344,6 +344,7 @@
               <span class="status-pill" id="diagnoseMetaBadge">待诊断</span>
             </div>
             <div class="card-bar-right">
+              <button type="button" class="btn-subtle btn-sm" id="btnCopyDiagSummary" title="仅含版本、闸门与核心状态码，不含地址、路径或节点名">复制安全摘要</button>
               <button type="button" class="btn-primary btn-sm" id="btnRunDiagnose">开始诊断</button>
             </div>
           </div>
@@ -362,7 +363,7 @@
             <div class="card-bar-left">
               <span class="card-title">网关白名单</span>
               <span class="chip chip-neutral" id="whitelistCountBadge">0 域名</span>
-              <span class="help-tip" title="严格模式下，127.0.0.1:17899 仅放行以下域名后缀并经同一家宽出口转发">?</span>
+              <span class="help-tip" title="严格模式下，本机网关仅放行以下域名后缀并经同一家宽出口转发">?</span>
             </div>
           </div>
 
@@ -496,12 +497,23 @@
 
       <!-- ==================== TAB 5: 配置 ==================== -->
       <section class="tab-panel" id="tab-settings">
-        <div class="inline-feedback hidden mb-12" id="settingsFeedback"></div>
+        <div class="inline-feedback hidden mb-12" id="configStatusNotice" role="status"></div>
+        <div class="inline-feedback hidden mb-12" id="settingsFeedback" role="status"></div>
 
         <!-- Section 1: Proxy Core & Nodes -->
         <div class="settings-section">
           <div class="settings-section-title">代理核心与节点</div>
           <div class="card card-flush">
+            <div class="setting-row">
+              <div class="setting-left">
+                <span class="row-label">出口向导</span>
+                <span class="help-tip" title="按步骤选择代理来源、出口节点和网络模式，并在保存前验证出口">?</span>
+              </div>
+              <div class="setting-right">
+                <button type="button" class="btn-subtle btn-sm" id="btnOpenSetup" data-i18n="openWizard">打开向导</button>
+              </div>
+            </div>
+
             <div class="setting-row">
               <div class="setting-left">
                 <span class="row-label">独立 Mihomo 模式</span>
@@ -617,7 +629,7 @@
             <label class="setting-row setting-row-clickable">
               <div class="setting-left">
                 <span class="row-label">CLI 环境变量与时区对齐</span>
-                <span class="help-tip" title="启动 CLI 时清理冲突的 API/AWS/OTEL 变量，并自动对齐出口时区与 en_US.UTF-8">?</span>
+                <span class="help-tip" title="启动 CLI 时清理冲突的 API/AWS/OTEL 变量，并自动对齐出口时区与系统语言">?</span>
               </div>
               <span class="switch">
                 <input type="checkbox" id="cfgHardenCliEnv" />
@@ -671,22 +683,10 @@
           </div>
         </div>
 
-        <!-- Section 4: CLI Command & Device Identity -->
+        <!-- Section 4: CLI Command -->
         <div class="settings-section">
-          <div class="settings-section-title">终端命令与本机设备码</div>
+          <div class="settings-section-title">终端命令</div>
           <div class="card card-flush">
-            <div class="setting-row">
-              <div class="setting-left">
-                <span class="row-label">本机设备码</span>
-                <span class="help-tip" title="轮换 ~/.claude.json 中的 userID / machineID（自动备份且不动登录态），需先退出运行中的 CLI">?</span>
-                <span class="chip chip-mono" id="identityHashChip">检测中</span>
-                <span class="status-pill" id="identityStatusPill">检测中</span>
-              </div>
-              <div class="setting-right">
-                <button type="button" class="btn-subtle btn-sm" id="btnRotateIdentity">安全轮换</button>
-              </div>
-            </div>
-
             <div class="setting-row setting-row-col">
               <div class="setting-row-top">
                 <div class="setting-left">
@@ -695,12 +695,13 @@
                 </div>
                 <div class="setting-right">
                   <button type="button" class="btn-subtle btn-sm" id="btnCopyClaudeCmd">复制命令</button>
+                  <button type="button" class="btn-subtle btn-sm" id="btnRemoveAlias" title="仅删除 ClaudeGuard 写入的配置块">撤销写入</button>
                   <button type="button" class="btn-primary btn-sm" id="btnInstallAlias">写入 ~/.zshrc</button>
                 </div>
               </div>
               <details class="cmd-details">
                 <summary>查看完整终端启动命令</summary>
-                <pre class="code-box" id="claudeCodeCmd">HTTP_PROXY=http://127.0.0.1:17899 HTTPS_PROXY=http://127.0.0.1:17899 ALL_PROXY=http://127.0.0.1:17899 NO_PROXY=127.0.0.1,localhost,::1 claude</pre>
+                <pre class="code-box" id="claudeCodeCmd">加载中…</pre>
               </details>
             </div>
           </div>
@@ -709,9 +710,109 @@
     </main>
   </div>
 
+  <dialog class="setup-dialog" id="setupDialog" aria-labelledby="setupTitle">
+    <div class="setup-head">
+      <h2 class="setup-title" id="setupTitle" data-i18n="wizardTitle">出口向导</h2>
+      <div class="setup-route" id="setupRoute" aria-live="polite"></div>
+    </div>
+    <div class="setup-body">
+      <div class="setup-checks" id="setupChecks">
+        <span class="chip chip-neutral" id="setupKernelChip" data-i18n="kernelDetecting">内核检测中</span>
+        <button type="button" class="btn-subtle btn-xs hidden" id="btnSetupInstallKernel" data-i18n="installKernel">下载内置内核</button>
+        <span class="chip chip-neutral" data-app="claudeCode">Claude Code</span>
+        <span class="chip chip-neutral" data-app="claudeDesktop">Claude Desktop</span>
+        <span class="chip chip-neutral" data-app="edge">Edge</span>
+        <span class="chip chip-neutral" data-app="chrome">Chrome</span>
+        <span class="chip chip-neutral" data-app="helm">Helm</span>
+        <button type="button" class="btn-subtle btn-xs" id="btnSetupRescan" data-i18n="rescan">重新检测</button>
+      </div>
+
+      <label class="setup-field">
+        <span class="setup-label" data-i18n="sourceLabel">代理来源</span>
+        <select class="field-select" id="setupSource"></select>
+      </label>
+
+      <div class="setup-input hidden" id="setupYamlBox">
+        <label class="setup-field">
+          <span class="setup-label" data-i18n="yamlFile">YAML 文件</span>
+          <input class="field-input setup-file" id="setupFile" type="file" accept=".yaml,.yml,text/yaml,text/plain" />
+        </label>
+      </div>
+
+      <div class="setup-input hidden" id="setupEndpointBox">
+        <label class="setup-field">
+          <span class="setup-label" data-i18n="typeLabel">类型</span>
+          <select class="field-select" id="setupEndpointType">
+            <option value="http">HTTP</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </label>
+        <label class="setup-field" id="setupHostField">
+          <span class="setup-label" data-i18n="hostLabel">地址</span>
+          <input class="field-input" id="setupHost" type="text" autocomplete="off" spellcheck="false" placeholder="proxy.example.com" />
+        </label>
+        <label class="setup-field">
+          <span class="setup-label" data-i18n="portLabel">端口</span>
+          <input class="field-input setup-port" id="setupPort" type="text" inputmode="numeric" autocomplete="off" placeholder="7890" />
+        </label>
+        <button type="button" class="btn-subtle btn-sm" id="btnSetupPreview" data-i18n="readNodes">读取</button>
+      </div>
+
+      <label class="setup-field">
+        <span class="setup-label" data-i18n="exitNode">出口节点</span>
+        <select class="field-select setup-node" id="setupNode"></select>
+      </label>
+
+      <div class="setup-field">
+        <span class="setup-label" data-i18n="topology">网络模式</span>
+        <div class="segmented" id="setupTopology" role="group" aria-label="网络模式" data-i18n-aria-label="topology">
+          <button type="button" class="seg-btn active" data-value="single" data-i18n="topologyPlain">普通代理</button>
+          <button type="button" class="seg-btn" data-value="chain" data-i18n="topologyChain">链式代理</button>
+        </div>
+      </div>
+      <div class="setup-hint" id="setupTopologyHint"></div>
+
+      <div class="setup-field">
+        <span class="setup-label" data-i18n="exitPolicy">出口策略</span>
+        <div class="segmented" id="setupExitMode" role="group" aria-label="出口策略" data-i18n-aria-label="exitPolicy">
+          <button type="button" class="seg-btn active" data-value="static" data-i18n="exitStatic">静态 IP 锚定</button>
+          <button type="button" class="seg-btn" data-value="dynamic" data-i18n="exitDynamic">动态非大陆</button>
+        </div>
+      </div>
+
+      <div class="setup-input hidden" id="setupAnchorBox">
+        <div class="setup-hint" id="setupAnchorHint"></div>
+        <label class="setup-field">
+          <input type="checkbox" id="setupRebindAnchor" />
+          <span data-i18n="rebindAnchorConfirm">确认验证通过后更新静态出口锚点</span>
+        </label>
+      </div>
+
+      <div class="inline-feedback hidden" id="setupFeedback" role="status"></div>
+    </div>
+    <div class="setup-actions">
+      <button type="button" class="btn-subtle" id="btnSetupCancel" data-i18n="cancel">取消</button>
+      <button type="button" class="btn-primary" id="btnSetupApply" data-i18n="applyLabel">验证并保存</button>
+    </div>
+  </dialog>
+
+  <dialog class="setup-dialog confirm-dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+    <div class="setup-head">
+      <h2 class="setup-title" id="confirmTitle">请确认</h2>
+    </div>
+    <div class="setup-body">
+      <div class="setup-hint confirm-message" id="confirmMessage"></div>
+    </div>
+    <div class="setup-actions">
+      <button type="button" class="btn-subtle" id="btnConfirmCancel">取消</button>
+      <button type="button" class="btn-primary" id="btnConfirmOk">确认</button>
+    </div>
+  </dialog>
+
   <!-- Floating Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="/locale.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

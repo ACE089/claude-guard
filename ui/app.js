@@ -2,6 +2,8 @@ const CG_TOKEN = document.querySelector('meta[name="cg-token"]')?.getAttribute("
 
 let appState = null;
 let proxySourcesCache = null;
+let pendingProxySource = null;
+let proxySelectionBusy = false;
 let activeTab = "launch";
 let activeFilter = "all";
 let searchQuery = "";
@@ -9,6 +11,10 @@ let toastTimer = null;
 let lastAuditKey = "";
 let lastDiagnoseKey = "";
 let lastChainDomainsKey = "";
+
+function L(key, values) {
+  return globalThis.GuardLocale.t(key, values);
+}
 
 function readStoredChoice(key, allowed, fallback) {
   try {
@@ -60,7 +66,7 @@ function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("zh-CN", { hour12: false });
+  return d.toLocaleTimeString();
 }
 
 function showToast(msg, kind = "default") {
@@ -118,6 +124,22 @@ async function copyText(text) {
     return false;
   }
 }
+
+function confirmAction({ title, message, okText = "确认" }) {
+  const dialog = $("confirmDialog");
+  if (dialog.open) return Promise.resolve(false);
+  $("confirmTitle").textContent = title;
+  $("confirmMessage").textContent = message;
+  $("btnConfirmOk").textContent = okText;
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    dialog.showModal();
+  });
+}
+
+$("btnConfirmOk").addEventListener("click", () => $("confirmDialog").close("ok"));
+$("btnConfirmCancel").addEventListener("click", () => $("confirmDialog").close("cancel"));
 
 async function apiGet(url) {
   try {
@@ -193,7 +215,7 @@ function renderLaunchpad(state) {
   const exitLease = s.exitLease || {};
   const claudeInstalled = s.claudeInstalled || {};
   const health = s.systemHealth || {};
-  const gwPort = s.gatewayPort || 17899;
+  const gwPort = s.gatewayPort ?? "-";
 
   // Live clickable status pill
   const pill = $("launchStatusPill");
@@ -215,7 +237,8 @@ function renderLaunchpad(state) {
     dot.className = "dot dot-amber";
     text.textContent = "正在校验出口与安全租约...";
   } else {
-    const shortReason = String(gate.reason || "等待验证").split("：")[0];
+    const configBlocked = String(gate.code || "").startsWith("config_");
+    const shortReason = configBlocked ? String(gate.reason || "配置异常") : String(gate.reason || "等待验证").split("：")[0];
     pill.className = "launch-status-pill is-blocked";
     dot.className = "dot dot-red";
     text.textContent = `Fail-Closed 阻断 · ${shortReason}`;
@@ -253,8 +276,8 @@ function renderLaunchpad(state) {
   const targetPill = $("launchTargetPill");
   if (selectedLaunchTarget === "cli") {
     nameEl.textContent = "Claude Code CLI";
-    targetPill.textContent = state ? (cliOk ? "已就绪" : "未安装") : "检测中";
-    targetPill.className = `status-pill ${state ? (cliOk ? "ok" : "warn") : ""}`;
+    targetPill.textContent = state ? (!cliOk ? "未安装" : gate.open ? "已就绪" : "已阻断") : "检测中";
+    targetPill.className = `status-pill ${state ? (cliOk && gate.open ? "ok" : "warn") : ""}`;
   } else if (selectedLaunchTarget === "browser") {
     nameEl.textContent = "隔离浏览器";
     targetPill.textContent = "推荐";
@@ -269,7 +292,7 @@ function renderLaunchpad(state) {
         ? `运行中 · 强制 ${gwPort} 网关`
         : deskInstalled
           ? `已安装 · 强制 ${gwPort} 网关`
-          : "未安装 (/Applications/Claude.app)";
+          : "未安装 Claude.app";
   }
 
   // Workdir sync without clobbering active typing
@@ -470,7 +493,7 @@ function renderAuditResult(audit, force = false) {
   const renderRow = (c) => {
     const st = ["pass", "warn", "fail", "info"].includes(c.status) ? c.status : "info";
     const actionBtn = c.action?.kind
-      ? `<button type="button" class="btn-subtle btn-xs" data-audit-action="${escapeHtml(c.action.kind)}">${escapeHtml(c.action.label || "一键修复")}</button>`
+      ? `<button type="button" class="btn-subtle btn-xs" data-audit-action="${escapeHtml(c.action.kind)}">${escapeHtml(c.action.kind === "lock-webrtc" ? "前往浏览器设置" : c.action.label || "一键修复")}</button>`
       : "";
     return `
       <li class="tier-row">
@@ -535,6 +558,13 @@ function renderAuditResult(audit, force = false) {
 }
 
 async function runAuditFixAction(kind, btn) {
+  if (kind === "lock-webrtc") {
+    switchTab("rules");
+    const target = $("btnEnableEdgeLock");
+    target.scrollIntoView?.({ block: "center" });
+    target.focus();
+    return;
+  }
   showInlineFeedback("auditActionFeedback", "info", "正在执行修复操作...");
   await withBusyButton(btn, "处理中...", async () => {
     let res = { ok: false, error: `未知操作：${kind}` };
@@ -542,23 +572,16 @@ async function runAuditFixAction(kind, btn) {
       res = await apiPost("/api/core/sync");
     } else if (kind === "reanchor") {
       res = await apiPost("/api/exit/reanchor");
-    } else if (kind === "lock-webrtc") {
-      res = await apiPost("/api/browser-webrtc", { browser: "edge", disableNonProxiedUdp: true });
-      if (appState?.claudeInstalled?.chrome && appState?.browserPolicy?.chrome !== "disable_non_proxied_udp") {
-        await apiPost("/api/browser-webrtc", { browser: "chrome", disableNonProxiedUdp: true });
-      }
-    } else if (kind === "rotate-identity") {
-      res = await apiPost("/api/identity/rotate");
     } else if (kind === "install-kernel") {
       res = await apiPost("/api/core/kernel/install");
     }
 
     if (res.ok) {
       const okMsgMap = {
-        "sync-core": "已同步节点快照并重启独立核心。",
+        "sync-core": res.status === "paused_pending"
+          ? "快照已保存（当前处于手动暂停状态，恢复后将验证出口）。"
+          : "已验证出口并同步节点快照。",
         reanchor: `已重新锚定出口：${res.ip || "-"} (${res.country || "-"})`,
-        "lock-webrtc": "已锁定浏览器 WebRTC 防泄露策略（重启浏览器生效）。",
-        "rotate-identity": `已轮换本机设备码（新 UID ${res.newUserIdShort || "-"}）。`,
         "install-kernel": "已安装内置 Mihomo 内核。"
       };
       const msg = okMsgMap[kind] || "修复完成。";
@@ -705,7 +728,7 @@ function updateSelectedNodeKindBadge(nodeName, nodes) {
   badge.className = `chip ${info.cls}`;
 }
 
-function populateProxySourceControls() {
+function populateProxySourceControls(force = false) {
   const appSelect = $("cfgProxySourceApp");
   const nodeSelect = $("cfgResidentialNodeSelect");
   const countChip = $("sourceCountChip");
@@ -715,15 +738,19 @@ function populateProxySourceControls() {
 
   const sources = proxySourcesCache?.sources || [];
   const cfg = appState?.config || {};
-  const currentApp = cfg.proxySourceApp || "auto";
-  const currentNode = cfg.residentialNodeName || "";
-  const snapshotNode = cfg.useIsolatedCore ? appState?.isolatedCore?.residentialNodeName : "";
+  const isolated = cfg.useIsolatedCore !== false;
+  const currentApp = isolated ? pendingProxySource || cfg.proxySourceApp || "auto" : "clash-verge";
+  const currentNode = pendingProxySource ? "" : cfg.residentialNodeName || "";
+  const imported = Object.hasOwn(SETUP_CUSTOM_SOURCES, currentApp);
+  appSelect.disabled = proxySelectionBusy || !isolated;
+  nodeSelect.disabled = proxySelectionBusy || imported;
+  customBtn.disabled = proxySelectionBusy || imported;
 
   countChip.textContent = sources.length ? `已发现 ${sources.length} 个客户端` : "未检测到配置";
   countChip.className = `chip ${sources.length ? "chip-ok" : "chip-warn"}`;
 
   // Populate App Source dropdown (skip while focused)
-  if (document.activeElement !== appSelect) {
+  if (force || document.activeElement !== appSelect) {
     const opts = [
       { value: "auto", label: sources.length ? `自动识别 (${sources[0].appName})` : "自动识别 (auto)" }
     ];
@@ -733,8 +760,10 @@ function populateProxySourceControls() {
         label: `${s.appName} (${s.nodeCount} 节点)`
       });
     }
-    if (currentApp !== "auto" && !opts.some((o) => o.value === currentApp)) {
-      opts.push({ value: currentApp, label: currentApp });
+    if (!isolated) {
+      opts.splice(0, opts.length, { value: "clash-verge", label: "Clash Verge（兼容模式）" });
+    } else if (currentApp !== "auto" && !opts.some((o) => o.value === currentApp)) {
+      opts.push({ value: currentApp, label: SETUP_CUSTOM_SOURCES[currentApp] ? `${SETUP_CUSTOM_SOURCES[currentApp]}（已导入）` : currentApp });
     }
     appSelect.innerHTML = opts
       .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
@@ -743,7 +772,7 @@ function populateProxySourceControls() {
   }
 
   // Populate Residential Node dropdown
-  if (document.activeElement !== nodeSelect && document.activeElement !== customInput) {
+  if (force || (document.activeElement !== nodeSelect && document.activeElement !== customInput)) {
     const rawNodes = getActiveSourceNodes(currentApp);
     const kindOrder = { residential: 0, chained: 1, other: 2, datacenter: 3 };
     const sorted = rawNodes.slice().sort((a, b) => {
@@ -753,8 +782,8 @@ function populateProxySourceControls() {
       return String(a.name).localeCompare(String(b.name));
     });
 
-    const placeholder = snapshotNode ? `当前快照 · ${snapshotNode}` : "请选择出口节点";
-    const nodeOpts = [`<option value="" disabled>${escapeHtml(placeholder)}</option>`];
+    const placeholder = currentNode ? "清除已选出口" : "请选择出口节点";
+    const nodeOpts = [`<option value="" ${currentNode ? "" : "disabled"}>${escapeHtml(placeholder)}</option>`];
     const hasCurrent = sorted.some((n) => n.name === currentNode);
     if (currentNode && !hasCurrent) {
       nodeOpts.push(`<option value="${escapeHtml(currentNode)}">[当前] ${escapeHtml(currentNode)}</option>`);
@@ -770,7 +799,7 @@ function populateProxySourceControls() {
     nodeSelect.value = currentNode;
     customInput.classList.add("hidden");
     customBtn.classList.add("hidden");
-    updateSelectedNodeKindBadge(currentNode || snapshotNode, sorted);
+    updateSelectedNodeKindBadge(currentNode, sorted);
   }
 }
 
@@ -845,7 +874,7 @@ function renderLogs(events) {
   listEl.querySelectorAll("[data-allow-host]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const host = btn.dataset.allowHost;
-      const res = await apiPost("/api/script-flags", { addDomain: host });
+      const res = await apiPost("/api/domains", { domain: host });
       if (res.ok) {
         showToast(`已将 ${host} 加入家宽白名单`, "ok");
         await fetchState();
@@ -857,8 +886,24 @@ function renderLogs(events) {
 }
 
 /* ==================== Main State Renderer ==================== */
+let lastStateStart = null;
+let lastStateRevision = 0;
+
 function renderState(state) {
   if (!state) return;
+  const started = state.stats?.startedAt ?? null;
+  if (Number.isFinite(state.revision)) {
+    if (started === lastStateStart && state.revision <= lastStateRevision) return;
+    lastStateStart = started;
+    lastStateRevision = state.revision;
+  }
+  if (appState) {
+    state = {
+      ...state,
+      browserPolicy: state.browserPolicy ?? appState.browserPolicy,
+      browserManaged: state.browserManaged ?? appState.browserManaged
+    };
+  }
   appState = state;
   const config = state.config || {};
   const gate = state.gate || {};
@@ -871,6 +916,16 @@ function renderState(state) {
   const browserPolicy = state.browserPolicy || null;
   const claudeInstalled = state.claudeInstalled || {};
   const health = state.systemHealth || {};
+
+  const configStatus = state.configStatus;
+  const showConfigStatus = configStatus && configStatus.code !== "ready";
+  const configNotice = $("configStatusNotice");
+  configNotice.className = showConfigStatus
+    ? `inline-feedback mb-12 ${configStatus.code === "setup_required" ? "is-info" : "is-error"}`
+    : "inline-feedback hidden mb-12";
+  configNotice.textContent = showConfigStatus ? configStatus.reason : "";
+  onSetupState(state);
+  if (config.useIsolatedCore === false) pendingProxySource = null;
 
   // Brand tooltip
   $("brandMark").title = `ClaudeGuard v${state.version || "2.1"}`;
@@ -896,7 +951,12 @@ function renderState(state) {
   const liveText = $("liveStatusText");
   const gatePill = $("gatePill");
 
-  if (config.manualPaused) {
+  if (configStatus && configStatus.code.startsWith("config_")) {
+    liveDot.className = "dot dot-red";
+    liveText.textContent = configStatus.reason;
+    gatePill.textContent = "已阻断";
+    gatePill.className = "gate-pill gate-closed";
+  } else if (config.manualPaused) {
     liveDot.className = "dot dot-red";
     liveText.textContent = "已紧急暂停外网，所有活跃隧道已切断";
     gatePill.textContent = "已熔断";
@@ -933,8 +993,8 @@ function renderState(state) {
   renderLaunchpad(state);
 
   // ========== TAB 2: Route Topology ==========
-  const gwPort = state.gatewayPort || 17899;
-  const corePort = state.corePort || 17898;
+  const gwPort = state.gatewayPort ?? "-";
+  const corePort = state.corePort ?? "-";
   $("gatewayAddr").textContent = `127.0.0.1:${gwPort}`;
   $("btnToggleStrictCenter").textContent = `${config.strictMode ? "严格白名单" : "兼容模式"} ›`;
 
@@ -1007,9 +1067,10 @@ function renderState(state) {
     physChip.className = "mini-chip";
   }
 
+  const singleProxy = config.useIsolatedCore && core.relayRequired === false;
   const relayName = config.useIsolatedCore ? core.relayGroupNow : runtime.dialerProxyNow;
-  $("dialerGroupChip").textContent = `中转 ${relayName || "-"}`;
-  $("dialerGroupChip").title = relayName || "";
+  $("dialerGroupChip").textContent = singleProxy ? "普通代理 · 无中转" : `中转 ${relayName || "-"}`;
+  $("dialerGroupChip").title = singleProxy ? "" : relayName || "";
 
   const obs = exitLease.obs;
   const anchorEl = $("exitAnchorText");
@@ -1088,8 +1149,7 @@ function renderState(state) {
     chipsEl.querySelectorAll("[data-remove-domain]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const dom = btn.dataset.removeDomain;
-        const next = (appState?.config?.chainDomains || []).filter((x) => x !== dom);
-        const res = await apiPost("/api/config", { chainDomains: next });
+        const res = await apiPost("/api/domains", { domain: dom, remove: true });
         if (res.ok) {
           showToast(`已移除 ${dom}`, "ok");
           await fetchState();
@@ -1106,6 +1166,10 @@ function renderState(state) {
     <span class="domain-chip"><span>${escapeHtml(d)}</span></span>
   `).join("");
 
+  $("btnSaveScript").disabled = !clashMeta.scriptJsExists;
+  $("btnSaveScript").title = clashMeta.scriptJsExists ? "" : "未找到 Clash Verge 的 Script.js";
+  $("btnResetEdgeLock").disabled = !state.browserManaged?.edge;
+  $("btnResetChromeLock").disabled = !state.browserManaged?.chrome;
   const gf = clashMeta.guardFlags || {};
   $("flagBlockWebRtc").checked = Boolean(gf.blockWebRtcUdp);
   $("flagBlockQuic").checked = Boolean(gf.blockClaudeQuic);
@@ -1126,10 +1190,14 @@ function renderState(state) {
 
   // ========== TAB 5: Settings ==========
   $("cfgUseIsolatedCore").checked = Boolean(config.useIsolatedCore);
+  const importedSource = ["yaml", "manual", "local"].includes(config.proxySourceApp);
+  $("btnSyncCoreSettings").disabled = !config.useIsolatedCore || importedSource;
+  $("btnSyncCoreSettings").title = importedSource ? "导入的节点不会自动同步，请使用出口向导重新导入" : "";
 
   const coreChip = $("coreRuntimeChip");
   if (core.online) {
-    coreChip.textContent = `在线 · ${core.relayCount ?? 0} 中转 · ${formatTime(core.snapshotImportedAt) || "已就绪"}`;
+    const topology = core.relayRequired === false ? "普通代理" : `${core.relayCount ?? 0} 中转`;
+    coreChip.textContent = `在线 · ${topology} · ${formatTime(core.snapshotImportedAt) || "已就绪"}`;
     coreChip.className = "status-pill ok";
   } else if (core.lockHeldByOther) {
     coreChip.textContent = "实例锁被占用";
@@ -1213,32 +1281,6 @@ function renderState(state) {
   $("cfgAutoKill").checked = Boolean(config.autoKillBypass);
   $("cfgMaskSensitive").checked = Boolean(config.maskSensitive);
 
-  // Device Identity & CLI Command
-  const idInfo = health.identity;
-  const idChip = $("identityHashChip");
-  const idPill = $("identityStatusPill");
-  const rotateBtn = $("btnRotateIdentity");
-  if (!idInfo || !idInfo.exists) {
-    idChip.textContent = "~/.claude.json 未生成";
-    idPill.textContent = "无记录";
-    idPill.className = "status-pill";
-  } else {
-    const uid = idInfo.userIdShort || (idInfo.userID ? String(idInfo.userID).slice(0, 8) : "-");
-    const mid = idInfo.machineIdShort || (idInfo.machineID ? String(idInfo.machineID).slice(0, 8) : "-");
-    idChip.textContent = `UID ${uid} · MID ${mid}`;
-    if (idInfo.claudeRunning) {
-      idPill.textContent = "CLI 运行中";
-      idPill.className = "status-pill warn";
-    } else {
-      idPill.textContent = idInfo.hasOauthAccount ? "已登录 · 可轮换" : "可轮换";
-      idPill.className = "status-pill ok";
-    }
-  }
-  if (rotateBtn && !rotateBtn.dataset.busy) {
-    rotateBtn.disabled = Boolean(idInfo?.claudeRunning);
-    rotateBtn.title = idInfo?.claudeRunning ? "请先退出所有 Claude Code 会话后再轮换" : "";
-  }
-
   if (state.cliLaunchCommand) {
     $("claudeCodeCmd").textContent = state.cliLaunchCommand;
   }
@@ -1271,13 +1313,16 @@ $("btnEmergencyPause").addEventListener("click", async () => {
   const res = await apiPost("/api/pause", { paused: nextPaused });
   if (res.ok) {
     showToast(nextPaused ? "已触发紧急熔断" : "已恢复外网校验", nextPaused ? "error" : "ok");
+  } else {
+    showToast(res.error || "暂停状态未保存", "error");
   }
   await fetchState();
 });
 
 $("btnMaskToggle").addEventListener("click", async () => {
   if (!appState) return;
-  await apiPost("/api/config", { maskSensitive: !appState.config.maskSensitive });
+  const res = await apiPost("/api/config", { maskSensitive: !appState.config.maskSensitive });
+  if (!res.ok) showToast(res.error || "配置保存失败", "error");
   await fetchState();
 });
 
@@ -1286,6 +1331,7 @@ $("btnToggleStrictCenter").addEventListener("click", async () => {
   const next = !appState.config.strictMode;
   const res = await apiPost("/api/config", { strictMode: next });
   if (res.ok) showToast(next ? "已切换至严格白名单模式" : "已切换至兼容模式");
+  else showToast(res.error || "配置保存失败", "error");
   await fetchState();
 });
 
@@ -1310,14 +1356,21 @@ $("btnTestExit").addEventListener("click", async () => {
 
 async function handleSyncCore(btn, feedbackId) {
   await withBusyButton(btn, "同步中...", async () => {
-    showInlineFeedback(feedbackId, "info", "正在导入节点快照、预校验并平滑重启独立核心...");
+    showInlineFeedback(feedbackId, "info", "正在导入节点快照、启动核心并验证出口...");
     const res = await apiPost("/api/core/sync");
     if (res.ok) {
-      const msg = `快照已同步（${res.isolatedCore?.relayCount ?? 0} 个中转 · ${res.isolatedCore?.physicalInterface || "默认路由"}）`;
-      showInlineFeedback(feedbackId, "ok", msg);
-      showToast(msg, "ok");
+      const relays = res.isolatedCore?.relayRequired === false ? "普通代理" : `${res.isolatedCore?.relayCount ?? 0} 个中转`;
+      if (res.status === "paused_pending") {
+        const msg = `快照已保存（${relays}，当前处于手动暂停状态，恢复后将校验出口）`;
+        showInlineFeedback(feedbackId, "info", msg);
+        showToast(msg, "info");
+      } else {
+        const msg = `出口验证通过，快照已同步（${relays} · ${res.isolatedCore?.physicalInterface || "默认路由"}）`;
+        showInlineFeedback(feedbackId, "ok", msg);
+        showToast(msg, "ok");
+      }
     } else {
-      showInlineFeedback(feedbackId, "error", `同步失败：${res.error || "未知错误"}`);
+      showInlineFeedback(feedbackId, "error", `同步失败（已保留旧快照）：${res.error || "未知错误"}`);
     }
     await fetchState();
   });
@@ -1353,9 +1406,7 @@ $("btnLaunchPrimary").addEventListener("click", async () => {
   const action = btn.dataset.action || selectedLaunchTarget;
 
   if (action === "select-exit") {
-    switchTab("settings");
-    // The scanner skips focused selects while populating the initial options.
-    if (proxySourcesCache) $("cfgResidentialNodeSelect").focus();
+    openSetup();
     return;
   }
   if (action === "route") {
@@ -1392,7 +1443,7 @@ $("btnLaunchPrimary").addEventListener("click", async () => {
         const res = await apiPost("/api/launch-isolated-browser", { browser: selectedLaunchBrowser });
         showLaunchFeedback(
           res.ok ? "ok" : "error",
-          res.ok ? `已启动隔离 ${res.browser || selectedLaunchBrowser}（en-US · TZ=${res.timezone || "-"}）` : (res.error || "启动失败")
+          res.ok ? L("launchedBrowser", { browser: res.browser || selectedLaunchBrowser, language: res.language || "-", timezone: res.timezone || "-" }) : (res.error || L("launchFailed"))
         );
       } else if (action === "desktop") {
         const res = await apiPost("/api/launch-claude-desktop");
@@ -1448,12 +1499,17 @@ $("btnRunDiagnose").addEventListener("click", async () => {
   });
 });
 
+$("btnCopyDiagSummary").addEventListener("click", async () => {
+  const ok = await copyText(JSON.stringify(appState?.diagnostic || {}, null, 2));
+  showToast(ok ? "已复制安全摘要" : "复制失败", ok ? "ok" : "error");
+});
+
 // Tab 3: Rules
 async function handleAddDomain() {
   const input = $("newDomainInput");
   const dom = input.value.trim();
   if (!dom) return;
-  const res = await apiPost("/api/script-flags", { addDomain: dom });
+  const res = await apiPost("/api/domains", { domain: dom });
   if (res.ok) {
     input.value = "";
     showToast(`已添加白名单：${dom}`, "ok");
@@ -1475,11 +1531,18 @@ $("cfgAllowDevToolsRules").addEventListener("change", async (e) => {
   const enabled = e.target.checked;
   const res = await apiPost("/api/config", { allowDevToolDomains: enabled });
   if (res.ok) showToast(enabled ? "已放行 CLI 开发工具域名" : "已关闭开发工具域名放行");
+  else showToast(res.error || "配置保存失败", "error");
   await fetchState();
 });
 
 $("btnSaveScript").addEventListener("click", async () => {
   const btn = $("btnSaveScript");
+  const confirmed = await confirmAction({
+    title: "修改 Clash Verge 的 Script.js",
+    message: "将在 Clash Verge 的全局 Script.js 中改写 ClaudeGuard 的配置块并校验语法，需要在 Clash Verge 里刷新订阅才会生效。其他内容不会被修改。",
+    okText: "保存"
+  });
+  if (!confirmed) return;
   await withBusyButton(btn, "保存中...", async () => {
     const guardFlags = {
       enableClaudeGuard: true,
@@ -1488,7 +1551,7 @@ $("btnSaveScript").addEventListener("click", async () => {
       forceClaudeDesktopChain: $("flagForceDesktop").checked,
       prependDirectProcess: $("flagPrependDirect").checked
     };
-    const res = await apiPost("/api/script-flags", { guardFlags });
+    const res = await apiPost("/api/script-flags", { guardFlags, confirm: true });
     if (res.ok) {
       showInlineFeedback("rulesFeedback", "ok", "Script.js 已保存并校验通过。请在 Clash Verge 刷新订阅生效。");
       showToast("Script.js 已保存", "ok");
@@ -1500,8 +1563,16 @@ $("btnSaveScript").addEventListener("click", async () => {
 });
 
 async function setBrowserWebRtc(browser, disableNonProxiedUdp) {
-  const res = await apiPost("/api/browser-webrtc", { browser, disableNonProxiedUdp });
   const name = browser === "chrome" ? "Chrome" : "Edge";
+  const confirmed = await confirmAction({
+    title: `${disableNonProxiedUdp ? "锁定" : "恢复"} ${name} 的 WebRTC 设置`,
+    message: disableNonProxiedUdp
+      ? `将通过 macOS defaults 为 ${name} 写入 WebRtcIPHandling，并记录原值以便恢复；仅影响 ${name}，重启浏览器后生效。`
+      : `将把 ${name} 的 WebRtcIPHandling 恢复为写入前的状态；如果该设置在写入后被改动，将拒绝覆盖。`,
+    okText: disableNonProxiedUdp ? "锁定" : "恢复"
+  });
+  if (!confirmed) return;
+  const res = await apiPost("/api/browser-webrtc", { browser, disableNonProxiedUdp, confirm: true });
   if (res.ok) {
     showToast(`${name} WebRTC 已${disableNonProxiedUdp ? "锁定防泄露" : "恢复默认"}（重启生效）`, "ok");
     await fetchState();
@@ -1538,12 +1609,18 @@ $("btnClearLogs").addEventListener("click", async () => {
 // Tab 5: Settings
 async function patchConfig(patch, feedbackMsg) {
   const res = await apiPost("/api/config", patch);
+  if (res.state) renderState(res.state);
+  else await fetchState();
   if (res.ok) {
-    if (feedbackMsg) showToast(feedbackMsg, "ok");
+    if (res.status === "paused_pending") {
+      showInlineFeedback("settingsFeedback", "info", `${feedbackMsg || "配置已保存"}（当前已手动暂停，恢复后将验证出口）`);
+    } else {
+      showInlineFeedback("settingsFeedback", "ok", feedbackMsg || "配置已保存");
+    }
   } else {
     showInlineFeedback("settingsFeedback", "error", res.error || "配置保存失败");
   }
-  await fetchState();
+  return res.ok;
 }
 
 $("cfgUseIsolatedCore").addEventListener("change", (e) =>
@@ -1561,9 +1638,23 @@ $("cfgDisableTelemetry").addEventListener("change", (e) =>
 $("cfgAllowLocalMcp").addEventListener("change", (e) =>
   patchConfig({ allowLocalMcp: e.target.checked }, e.target.checked ? "已放行本机回环 MCP" : "已关闭回环 MCP 直连")
 );
-$("cfgAutoKill").addEventListener("change", (e) =>
-  patchConfig({ autoKillBypass: e.target.checked }, e.target.checked ? "已开启宿主机看门狗自动断连" : "已关闭自动断连")
-);
+$("cfgAutoKill").addEventListener("change", async (e) => {
+  const box = e.target;
+  const enabled = box.checked;
+  if (enabled) {
+    const confirmed = await confirmAction({
+      title: "开启宿主机自动断连",
+      message: "开启后，ClaudeGuard 会读取宿主机 Clash 的连接列表，并主动断开绕过家宽链路的连接，可能影响其他应用。随时可在此处关闭。",
+      okText: "开启"
+    });
+    if (!confirmed) {
+      box.checked = false;
+      return;
+    }
+  }
+  const ok = await patchConfig({ autoKillBypass: enabled }, enabled ? "已开启宿主机看门狗自动断连" : "已关闭自动断连");
+  if (!ok) box.checked = !enabled;
+});
 $("cfgMaskSensitive").addEventListener("change", (e) =>
   patchConfig({ maskSensitive: e.target.checked }, e.target.checked ? "已开启敏感 IP 打码" : "已关闭打码")
 );
@@ -1573,22 +1664,14 @@ $("segBindIface").addEventListener("click", async (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn || btn.classList.contains("active")) return;
   const mode = btn.dataset.value;
-  setSegmentedValue("segBindIface", mode);
   showInlineFeedback("settingsFeedback", "info", "正在更新物理网卡绑定策略...");
-  const res = await apiPost("/api/config", { bindPhysicalIfaceMode: mode });
-  if (res.ok) {
-    showInlineFeedback("settingsFeedback", "ok", "物理网卡绑定策略已生效。");
-  } else {
-    showInlineFeedback("settingsFeedback", "error", res.error || "更新失败");
-  }
-  await fetchState();
+  await patchConfig({ bindPhysicalIfaceMode: mode }, "物理网卡绑定策略已保存");
 });
 
 $("segExitMode").addEventListener("click", async (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn || btn.classList.contains("active")) return;
   const mode = btn.dataset.value;
-  setSegmentedValue("segExitMode", mode);
   await patchConfig({ exitPolicy: { mode } }, mode === "static" ? "已切换为静态 IP 锚定" : "已切换为动态非大陆模式");
 });
 
@@ -1615,59 +1698,71 @@ $("btnRefreshSources").addEventListener("click", async () => {
   await withBusyButton($("btnRefreshSources"), "扫描中...", () => loadProxySources(false));
 });
 
+async function applyProxySelection(patch, message) {
+  proxySelectionBusy = true;
+  populateProxySourceControls();
+  try {
+    return await patchConfig(patch, message);
+  } finally {
+    proxySelectionBusy = false;
+    pendingProxySource = null;
+    populateProxySourceControls(true);
+  }
+}
+
 $("cfgProxySourceApp").addEventListener("change", async (e) => {
   const appId = e.target.value;
-  showInlineFeedback("settingsFeedback", "info", "正在切换代理配置来源并重新同步快照...");
-  const res = await apiPost("/api/config", { proxySourceApp: appId });
-  if (res.ok) {
-    showInlineFeedback("settingsFeedback", "ok", "代理配置来源已更新。");
-    await fetchState();
-    populateProxySourceControls();
-  } else {
-    showInlineFeedback("settingsFeedback", "error", res.error || "切换失败");
+  const current = appState?.config;
+  if (current?.residentialNodeName) {
+    pendingProxySource = appId === current.proxySourceApp ? null : appId;
+    populateProxySourceControls(true);
+    showInlineFeedback("settingsFeedback", "info", pendingProxySource ? "请选择新来源的出口，保存后将一起切换。" : "");
+    return;
   }
+  await applyProxySelection({ proxySourceApp: appId }, "代理来源已保存，请选择出口");
 });
 
-$("cfgResidentialNodeSelect").addEventListener("change", async (e) => {
+async function applyProxyNode(name) {
+  const patch = { residentialNodeName: name, ...(pendingProxySource ? { proxySourceApp: pendingProxySource } : {}) };
+  const cur = appState?.config;
+  const pol = cur?.exitPolicy;
+  const hasAnchor = Boolean(pol?.hasAnchor || pol?.expectedCountry);
+  const changingExit = Boolean(name) && (name !== cur?.residentialNodeName || Boolean(pendingProxySource));
+  if (changingExit && pol?.mode === "static" && hasAnchor) {
+    const anchorDesc = [pol.expectedIp, pol.expectedCountry].filter(Boolean).join(" / ") || "已锁定";
+    const confirmed = await confirmAction({
+      title: "确认更换静态出口并更新锚点",
+      message: `当前已锚定静态出口（${anchorDesc}）。切换到「${name}」并通过双源验证后，将更新静态 IP 与国家锚点；若验证失败则保留原出口与原锚点。`,
+      okText: "验证并切换"
+    });
+    if (!confirmed) {
+      pendingProxySource = null;
+      populateProxySourceControls(true);
+      return;
+    }
+    patch.rebindAnchor = true;
+  }
+  showInlineFeedback("settingsFeedback", "info", name ? "正在校验并应用所选出口..." : "正在清除出口...");
+  await applyProxySelection(patch, name ? `出口「${name}」已校验并保存` : "已清除出口，闸门保持关闭");
+}
+
+$("cfgResidentialNodeSelect").addEventListener("change", (e) => {
   const val = e.target.value;
   const customInput = $("cfgResidentialNodeCustom");
   const customBtn = $("btnApplyCustomNode");
   if (val === "__custom__") {
     customInput.classList.remove("hidden");
     customBtn.classList.remove("hidden");
-    customInput.value = appState?.config?.residentialNodeName || "";
+    customInput.value = pendingProxySource ? "" : appState?.config?.residentialNodeName || "";
     customInput.focus();
     return;
   }
-  customInput.classList.add("hidden");
-  customBtn.classList.add("hidden");
-  const nodes = getActiveSourceNodes($("cfgProxySourceApp").value);
-  updateSelectedNodeKindBadge(val, nodes);
-  showInlineFeedback("settingsFeedback", "info", `正在切换住宅节点为「${val}」并同步独立核心...`);
-  const res = await apiPost("/api/config", { residentialNodeName: val });
-  if (res.ok) {
-    showInlineFeedback("settingsFeedback", "ok", `住宅出口节点已切换为「${val}」。`);
-    showToast("住宅节点已更新", "ok");
-  } else {
-    showInlineFeedback("settingsFeedback", "error", res.error || "节点切换失败");
-  }
-  await fetchState();
+  void applyProxyNode(val);
 });
 
 async function applyCustomResidentialNode() {
   const name = $("cfgResidentialNodeCustom").value.trim();
-  if (!name) return;
-  showInlineFeedback("settingsFeedback", "info", `正在应用节点「${name}」...`);
-  const res = await apiPost("/api/config", { residentialNodeName: name });
-  if (res.ok) {
-    $("cfgResidentialNodeCustom").classList.add("hidden");
-    $("btnApplyCustomNode").classList.add("hidden");
-    showInlineFeedback("settingsFeedback", "ok", `住宅出口节点已设为「${name}」。`);
-    await fetchState();
-    populateProxySourceControls();
-  } else {
-    showInlineFeedback("settingsFeedback", "error", res.error || "设置失败");
-  }
+  if (name && !proxySelectionBusy) await applyProxyNode(name);
 }
 
 $("btnApplyCustomNode").addEventListener("click", applyCustomResidentialNode);
@@ -1695,28 +1790,6 @@ $("btnReanchorSettings").addEventListener("click", async () => {
   });
 });
 
-// Device Identity rotate
-$("btnRotateIdentity").addEventListener("click", async () => {
-  const btn = $("btnRotateIdentity");
-  btn.dataset.busy = "1";
-  try {
-    await withBusyButton(btn, "轮换中...", async () => {
-      const res = await apiPost("/api/identity/rotate");
-      if (res.ok) {
-        const msg = `设备码已轮换（新 UID ${res.newUserIdShort || "-"} · MID ${res.newMachineIdShort || "-"}，原文件已备份）`;
-        showInlineFeedback("settingsFeedback", "ok", msg);
-        showToast("本机设备码已安全轮换", "ok");
-      } else {
-        showInlineFeedback("settingsFeedback", "error", res.error || "轮换失败");
-        showToast(res.error || "轮换失败", "error");
-      }
-      await fetchState();
-    });
-  } finally {
-    delete btn.dataset.busy;
-  }
-});
-
 // CLI command copy & zshrc install
 $("btnCopyClaudeCmd").addEventListener("click", async () => {
   const cmd = $("claudeCodeCmd").textContent || "";
@@ -1724,10 +1797,30 @@ $("btnCopyClaudeCmd").addEventListener("click", async () => {
   showToast(ok ? "已复制终端启动命令" : "复制失败", ok ? "ok" : "error");
 });
 
+$("btnRemoveAlias").addEventListener("click", async () => {
+  const btn = $("btnRemoveAlias");
+  const confirmed = await confirmAction({
+    title: "撤销 ~/.zshrc 写入",
+    message: "仅删除 ClaudeGuard 写入的配置块并保留其余内容。如果该块在写入后被手动改动，将拒绝删除并提示手动处理。",
+    okText: "撤销"
+  });
+  if (!confirmed) return;
+  await withBusyButton(btn, "撤销中...", async () => {
+    const res = await apiPost("/api/install-zsh-alias", { remove: true, confirm: true });
+    showInlineFeedback("settingsFeedback", res.ok ? "ok" : "error", res.ok ? "已撤销 ~/.zshrc 中的 ClaudeGuard 配置块" : `撤销失败：${res.error || "未知错误"}`);
+  });
+});
+
 $("btnInstallAlias").addEventListener("click", async () => {
   const btn = $("btnInstallAlias");
+  const confirmed = await confirmAction({
+    title: "写入 ~/.zshrc",
+    message: "将在 ~/.zshrc 末尾追加（或更新）ClaudeGuard 的 claudeg 函数配置块，并保存恢复记录。不会改动块之外的内容，可随时撤销。",
+    okText: "写入"
+  });
+  if (!confirmed) return;
   await withBusyButton(btn, "写入中...", async () => {
-    const res = await apiPost("/api/install-zsh-alias");
+    const res = await apiPost("/api/install-zsh-alias", { confirm: true });
     if (res.ok) {
       const msg = `已写入 ${res.path || "~/.zshrc"}，新开终端或 source ~/.zshrc 后运行 claudeg 即可生效。`;
       showInlineFeedback("settingsFeedback", "ok", msg);
@@ -1735,6 +1828,446 @@ $("btnInstallAlias").addEventListener("click", async () => {
     } else {
       showInlineFeedback("settingsFeedback", "error", `写入失败：${res.error || "未知错误"}`);
     }
+  });
+});
+
+/* ==================== Setup Wizard ==================== */
+const SETUP_CUSTOM_SOURCES = { yaml: "本地 YAML 文件", manual: "手动代理", local: "本机代理服务" };
+const SETUP_SOURCE_KEYS = { yaml: "sourceYaml", manual: "sourceManual", local: "sourceLocal" };
+const SETUP_KIND_KEYS = { residential: "kindResidential", chained: "kindChained", datacenter: "kindDatacenter" };
+
+function setupDetail(summaryKey, detail) {
+  const summary = L(summaryKey);
+  if (!detail) return summary;
+  return globalThis.GuardLocale.language() === "en" ? `${summary} — ${detail}` : detail;
+}
+
+function applyLocale() {
+  $("setupDialog").lang = globalThis.GuardLocale.language();
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = L(el.dataset.i18n);
+  });
+  document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
+    el.setAttribute("aria-label", L(el.dataset.i18nAriaLabel));
+  });
+}
+const SETUP_APP_LABELS = {
+  claudeCode: "Claude Code", claudeDesktop: "Claude Desktop", edge: "Edge", chrome: "Chrome", helm: "Helm"
+};
+const setup = {
+  source: "", nodes: [], nodeName: "", single: true, topologyTouched: false, exitMode: "static",
+  rebindAnchor: false, token: 0, busy: false, previewing: false, fileText: ""
+};
+let setupAutoOpened = false;
+applyLocale();
+
+function setupIsCustom() {
+  return Object.hasOwn(SETUP_CUSTOM_SOURCES, setup.source);
+}
+
+function setupForcedSingle() {
+  return setup.source === "manual" || setup.source === "local";
+}
+
+function setupSourceLabel() {
+  if (!setup.source) return "";
+  if (setupIsCustom()) return L(SETUP_SOURCE_KEYS[setup.source]);
+  return (proxySourcesCache?.sources || []).find((x) => x.appId === setup.source)?.appName || setup.source;
+}
+
+function setupAvailableNodes() {
+  if (setupIsCustom()) return setup.nodes;
+  return (proxySourcesCache?.sources || []).find((x) => x.appId === setup.source)?.nodes || [];
+}
+
+function setupChainPossible() {
+  if (!setup.source || setupForcedSingle()) return false;
+  const others = setupAvailableNodes().filter((n) => n.name !== setup.nodeName && !n.hasDialer);
+  return others.length > 0;
+}
+
+function setupInvalidate() {
+  setup.token++;
+  setup.previewing = false;
+  if (setupIsCustom()) {
+    setup.nodes = [];
+    setup.nodeName = "";
+  }
+}
+
+function showSetupFeedback(kind, msg) {
+  const el = $("setupFeedback");
+  if (!msg) {
+    el.className = "inline-feedback hidden";
+    el.textContent = "";
+    return;
+  }
+  el.className = `inline-feedback ${kind === "ok" ? "is-ok" : kind === "error" ? "is-error" : "is-info"}`;
+  el.textContent = msg;
+}
+
+function setupMaxBodyBytes() {
+  return proxySourcesCache?.setup?.maxBodyBytes || 262144;
+}
+
+function setupPayloadTooLarge(payload) {
+  return new Blob([JSON.stringify(payload)]).size > setupMaxBodyBytes() - 1024;
+}
+
+function setupSizeMessage() {
+  return L("tooLarge", { kb: Math.floor(setupMaxBodyBytes() / 1024) });
+}
+
+function setupInputPayload() {
+  if (setup.source === "yaml") return setup.fileText;
+  return {
+    type: $("setupEndpointType").value,
+    server: setup.source === "local" ? "127.0.0.1" : $("setupHost").value.trim(),
+    port: $("setupPort").value.trim()
+  };
+}
+
+function renderSetupChecks() {
+  const ker = appState?.systemHealth?.kernel || proxySourcesCache?.kernel;
+  const chip = $("setupKernelChip");
+  chip.textContent = ker?.ready ? L("kernelReady") : ker ? L("kernelNotReady") : L("kernelDetecting");
+  chip.className = `chip ${ker?.ready ? "chip-ok" : ker ? "chip-warn" : "chip-neutral"}`;
+  $("btnSetupInstallKernel").classList.toggle("hidden", !ker || ker.ready);
+  const installed = appState?.claudeInstalled || {};
+  document.querySelectorAll("#setupChecks [data-app]").forEach((el) => {
+    const key = el.dataset.app;
+    const has = Boolean(installed[key]);
+    el.textContent = L(has ? "appInstalled" : "appMissing", { name: SETUP_APP_LABELS[key] || key });
+    el.className = `chip ${has ? "chip-ok" : "chip-neutral"}`;
+  });
+  renderSetupApply();
+}
+
+function renderSetupSources() {
+  const sel = $("setupSource");
+  const options = [new Option(L("chooseSource"), "")];
+  for (const src of proxySourcesCache?.sources || []) {
+    options.push(new Option(L("sourceNodes", { name: src.appName, count: src.nodeCount }), src.appId));
+  }
+  for (const id of Object.keys(SETUP_CUSTOM_SOURCES)) options.push(new Option(L(SETUP_SOURCE_KEYS[id]), id));
+  sel.replaceChildren(...options);
+  if (!options.some((o) => o.value === setup.source)) {
+    setup.source = "";
+    setupInvalidate();
+  }
+  sel.value = setup.source;
+}
+
+function renderSetupNodes() {
+  const sel = $("setupNode");
+  const kindOrder = { residential: 0, chained: 1, other: 2, datacenter: 3 };
+  const nodes = setupAvailableNodes().slice().sort((a, b) => {
+    const diff = (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9);
+    return diff || String(a.name).localeCompare(String(b.name));
+  });
+  const options = [new Option(setup.source ? L("chooseNode") : L("chooseSourceFirst"), "")];
+  for (const n of nodes) {
+    const kind = L(SETUP_KIND_KEYS[n.kind] || "kindOther");
+    options.push(new Option(`[${kind}] ${n.name}${n.serverMasked ? ` · ${n.serverMasked}` : ""}`, n.name));
+  }
+  sel.replaceChildren(...options);
+  if (!nodes.some((n) => n.name === setup.nodeName)) setup.nodeName = "";
+  sel.value = setup.nodeName;
+}
+
+function renderSetupTopology() {
+  const forced = setupForcedSingle();
+  const chainOk = setupChainPossible();
+  if (forced || !chainOk) setup.single = true;
+  else if (!setup.topologyTouched) setup.single = false;
+  const seg = $("setupTopology");
+  seg.querySelectorAll(".seg-btn").forEach((btn) => {
+    const isSingle = btn.dataset.value === "single";
+    btn.classList.toggle("active", isSingle === setup.single);
+    btn.setAttribute("aria-pressed", String(isSingle === setup.single));
+    btn.disabled = setup.busy || (!isSingle && !chainOk);
+  });
+  const chosen = setupAvailableNodes().find((n) => n.name === setup.nodeName);
+  let hint = "";
+  if (forced) hint = L("hintForcedSingle");
+  else if (setup.source && !chainOk) hint = L("hintNeedRelay");
+  else if (setup.single && chosen?.hasDialer) hint = L("hintDialer");
+  else if (!setup.single) hint = L("hintChain");
+  $("setupTopologyHint").textContent = hint;
+}
+
+function renderSetupRoute() {
+  const source = setupSourceLabel() || L("notSelected");
+  const exit = setup.nodeName || L("notSelected");
+  $("setupRoute").textContent = L(setup.single ? "routeSingle" : "routeChain", { source, exit });
+}
+
+function setupNeedsAnchorRebind() {
+  if (setup.exitMode !== "static" || !setup.source || !setup.nodeName) return false;
+  const cur = appState?.config;
+  const pol = cur?.exitPolicy;
+  if (!pol?.hasAnchor && !pol?.expectedCountry) return false;
+  return (
+    setupIsCustom() ||
+    setup.source !== cur?.proxySourceApp ||
+    setup.nodeName !== cur?.residentialNodeName ||
+    setup.single !== Boolean(cur?.singleProxy) ||
+    !cur?.useIsolatedCore
+  );
+}
+
+function renderSetupAnchorNotice() {
+  const box = $("setupAnchorBox");
+  const need = setupNeedsAnchorRebind();
+  box.classList.toggle("hidden", !need);
+  if (!need) {
+    setup.rebindAnchor = false;
+    $("setupRebindAnchor").checked = false;
+    return;
+  }
+  const pol = appState?.config?.exitPolicy || {};
+  const anchor = [pol.expectedIp, pol.expectedCountry].filter(Boolean).join(" / ") || "-";
+  $("setupAnchorHint").textContent = L("rebindAnchorHint", { anchor });
+  $("setupRebindAnchor").checked = setup.rebindAnchor;
+  $("setupRebindAnchor").disabled = setup.busy;
+}
+
+function renderSetupApply() {
+  const ker = appState?.systemHealth?.kernel || proxySourcesCache?.kernel;
+  const needRebind = setupNeedsAnchorRebind();
+  const ready = Boolean(
+    setup.source &&
+    setup.nodeName &&
+    !setup.previewing &&
+    !setup.busy &&
+    !(ker && !ker.ready) &&
+    (!needRebind || setup.rebindAnchor)
+  );
+  const chosen = setupAvailableNodes().find((n) => n.name === setup.nodeName);
+  $("btnSetupApply").disabled = !ready || (setup.single && Boolean(chosen?.hasDialer));
+  $("btnSetupApply").textContent = setup.busy ? L("applyBusy") : L("applyLabel");
+  $("btnSetupCancel").disabled = setup.busy;
+}
+
+function renderSetupAll() {
+  const custom = setupIsCustom();
+  $("setupYamlBox").classList.toggle("hidden", setup.source !== "yaml");
+  $("setupEndpointBox").classList.toggle("hidden", !(setupForcedSingle()));
+  $("setupHostField").classList.toggle("hidden", setup.source === "local");
+  renderSetupNodes();
+  renderSetupTopology();
+  $("setupExitMode").querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.value === setup.exitMode);
+    btn.setAttribute("aria-pressed", String(btn.dataset.value === setup.exitMode));
+    btn.disabled = setup.busy;
+  });
+  renderSetupAnchorNotice();
+  for (const id of ["setupSource", "setupNode", "setupFile", "setupEndpointType", "setupHost", "setupPort", "btnSetupPreview", "btnSetupRescan"]) {
+    $(id).disabled = setup.busy;
+  }
+  $("btnSetupPreview").disabled = setup.busy || setup.previewing || !custom;
+  renderSetupRoute();
+  renderSetupChecks();
+}
+
+function openSetup() {
+  const dialog = $("setupDialog");
+  if (dialog.open) return;
+  Object.assign(setup, {
+    source: "", nodes: [], nodeName: "", single: true, topologyTouched: false,
+    exitMode: appState?.config?.exitPolicy?.mode === "dynamic" ? "dynamic" : "static",
+    rebindAnchor: false, token: setup.token + 1, busy: false, previewing: false, fileText: ""
+  });
+  $("setupFile").value = "";
+  showSetupFeedback(null, "");
+  renderSetupSources();
+  renderSetupAll();
+  dialog.showModal();
+  loadProxySources(true).then(() => {
+    if (!dialog.open) return;
+    renderSetupSources();
+    renderSetupAll();
+  });
+}
+
+function closeSetup() {
+  const dialog = $("setupDialog");
+  if (dialog.open) dialog.close();
+}
+
+async function runSetupPreview() {
+  if (!setupIsCustom() || setup.busy) return;
+  const payload = { proxySourceApp: setup.source, input: setupInputPayload() };
+  if (setupPayloadTooLarge(payload)) {
+    showSetupFeedback("error", setupSizeMessage());
+    return;
+  }
+  const token = ++setup.token;
+  setup.previewing = true;
+  showSetupFeedback("info", L("reading"));
+  renderSetupAll();
+  const res = await apiPost("/api/setup/preview", payload);
+  if (token !== setup.token) return;
+  setup.previewing = false;
+  if (res.ok && Array.isArray(res.nodes)) {
+    setup.nodes = res.nodes;
+    setup.nodeName = setupForcedSingle() && res.nodes.length === 1 ? res.nodes[0].name : "";
+    showSetupFeedback("ok", L("readOk", { count: res.nodes.length }));
+  } else {
+    setup.nodes = [];
+    setup.nodeName = "";
+    showSetupFeedback("error", setupDetail("readFailed", res.error));
+  }
+  renderSetupAll();
+}
+
+async function applySetup() {
+  if (setup.busy || !setup.source || !setup.nodeName) return;
+  const payload = {
+    proxySourceApp: setup.source,
+    residentialNodeName: setup.nodeName,
+    singleProxy: setup.single,
+    exitMode: setup.exitMode,
+    ...(setupNeedsAnchorRebind() ? { rebindAnchor: setup.rebindAnchor } : {})
+  };
+  if (setupIsCustom()) payload.input = setupInputPayload();
+  if (setupPayloadTooLarge(payload)) {
+    showSetupFeedback("error", setupSizeMessage());
+    return;
+  }
+  setup.busy = true;
+  showSetupFeedback("info", L("applying"));
+  renderSetupAll();
+  const res = await apiPost("/api/setup/apply", payload);
+  setup.busy = false;
+  if (res.state) renderState(res.state);
+  if (res.ok) {
+    closeSetup();
+    showToast(res.status === "paused_pending" ? L("savedPaused") : L("saved"), "ok");
+    await fetchState();
+    loadProxySources(true);
+    return;
+  }
+  showSetupFeedback("error", setupDetail("applyFailed", res.error));
+  renderSetupAll();
+}
+
+function onSetupState(state) {
+  if (!setupAutoOpened && state?.configStatus?.code === "setup_required") {
+    setupAutoOpened = true;
+    openSetup();
+    return;
+  }
+  if ($("setupDialog").open) renderSetupChecks();
+}
+
+$("btnOpenSetup").addEventListener("click", openSetup);
+$("btnSetupCancel").addEventListener("click", closeSetup);
+$("btnSetupApply").addEventListener("click", applySetup);
+$("btnSetupPreview").addEventListener("click", runSetupPreview);
+
+$("setupDialog").addEventListener("cancel", (e) => {
+  if (setup.busy) e.preventDefault();
+});
+$("setupDialog").addEventListener("close", () => {
+  setup.token++;
+  setup.nodes = [];
+  setup.fileText = "";
+  setup.previewing = false;
+  $("setupFile").value = "";
+  $("setupHost").value = "";
+  $("setupPort").value = "";
+});
+
+$("setupSource").addEventListener("change", (e) => {
+  setup.source = e.target.value;
+  setup.topologyTouched = false;
+  setup.fileText = "";
+  setup.nodes = [];
+  setup.nodeName = "";
+  setup.token++;
+  setup.previewing = false;
+  $("setupFile").value = "";
+  showSetupFeedback(null, "");
+  renderSetupAll();
+});
+
+$("setupNode").addEventListener("change", (e) => {
+  setup.nodeName = e.target.value;
+  renderSetupAll();
+});
+
+$("setupTopology").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn || btn.disabled) return;
+  setup.topologyTouched = true;
+  setup.single = btn.dataset.value === "single";
+  renderSetupAll();
+});
+
+$("setupExitMode").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn || btn.disabled) return;
+  setup.exitMode = btn.dataset.value === "dynamic" ? "dynamic" : "static";
+  setup.rebindAnchor = false;
+  renderSetupAll();
+});
+
+$("setupRebindAnchor").addEventListener("change", (e) => {
+  setup.rebindAnchor = e.target.checked;
+  renderSetupApply();
+});
+
+$("setupFile").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  setupInvalidate();
+  setup.fileText = "";
+  showSetupFeedback(null, "");
+  renderSetupAll();
+  if (!file) return;
+  if (file.size > setupMaxBodyBytes()) {
+    showSetupFeedback("error", setupSizeMessage());
+    renderSetupAll();
+    return;
+  }
+  const token = setup.token;
+  let text;
+  try {
+    text = await file.text();
+  } catch {
+    if (token !== setup.token) return;
+    showSetupFeedback("error", L("fileFailed"));
+    renderSetupAll();
+    return;
+  }
+  if (token !== setup.token) return;
+  setup.fileText = text;
+  await runSetupPreview();
+});
+
+for (const id of ["setupEndpointType", "setupHost", "setupPort"]) {
+  $(id).addEventListener("input", () => {
+    setupInvalidate();
+    showSetupFeedback(null, "");
+    renderSetupAll();
+  });
+}
+
+$("btnSetupRescan").addEventListener("click", async () => {
+  await withBusyButton($("btnSetupRescan"), L("detecting"), async () => {
+    await Promise.all([loadProxySources(true), fetchState()]);
+    renderSetupSources();
+    renderSetupAll();
+  });
+});
+
+$("btnSetupInstallKernel").addEventListener("click", async () => {
+  await withBusyButton($("btnSetupInstallKernel"), L("downloading"), async () => {
+    showSetupFeedback("info", L("kernelInstalling"));
+    const res = await apiPost("/api/core/kernel/install");
+    showSetupFeedback(res.ok ? "ok" : "error", res.ok ? L("kernelInstalled") : L("kernelFailed", { detail: res.error || L("networkError") }));
+    await Promise.all([loadProxySources(true), fetchState()]);
+    renderSetupAll();
   });
 });
 

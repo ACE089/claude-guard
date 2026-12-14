@@ -1,0 +1,41 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    env:
+      GIT_AUTHOR_NAME: ClaudeGuard CI
+      GIT_AUTHOR_EMAIL: ci@claude-guard.invalid
+      GIT_COMMITTER_NAME: ClaudeGuard CI
+      GIT_COMMITTER_EMAIL: ci@claude-guard.invalid
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check engine/guard-engine.mjs
+      - run: node --check ui/app.js
+      - run: node --check ui/locale.js
+      - run: node --test tests/*.test.mjs
+      - run: swiftc -target arm64-apple-macosx13.0 -typecheck macos/main.swift
+      - run: swiftc -target x86_64-apple-macosx13.0 -typecheck macos/main.swift
+      - run: bash -n build.sh
+      - name: Build the app bundle (clean CI runner only)
+        run: ./build.sh
+      - name: Check the bundle version
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=$(ls -d dist/build.*/ClaudeGuard.app)
+          expected=$(node --input-type=module -e 'import {APP_VERSION} from "./engine/version.mjs";process.stdout.write(APP_VERSION)')
+          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "$expected" = "$actual"

@@ -13,25 +13,44 @@ import {
   getMainlandCidrInfo,
   isPublicIpv4,
   isReservedOrPrivateIpv4,
-  normalizeExitPolicy,
   probeExitViaProxy
 } from "./exit-policy.mjs";
+import {
+  prepareStaticAnchorMigration,
+  syncSnapshotWithVerification,
+  verifyCandidateExit
+} from "./exit-verification.mjs";
 import { IsolatedMihomoManager } from "./isolated-core.mjs";
 import { runFullSecurityAudit } from "./security-probes.mjs";
 import { runConnectivityDiagnose } from "./diagnose.mjs";
-import { detectProxySources } from "./proxy-sources.mjs";
-import { getProxySelectionBlock, normalizeProxyPort } from "./proxy-selection.mjs";
-import { getKernelStatus, installPinnedKernel } from "./mihomo-kernel.mjs";
-import { normalizeDirectDomains, hostInDomains } from "./direct-domains.mjs";
+import { detectProxySources, isSupportedProxySource, previewSetupNodes, setupNodes } from "./proxy-sources.mjs";
+import { getProxySelectionBlock, isSnapshotOnlySource, normalizeProxyPort, SetupError } from "./proxy-selection.mjs";
+import { findBestMihomoBinary, getKernelStatus, installPinnedKernel } from "./mihomo-kernel.mjs";
+import { hostInDomains } from "./direct-domains.mjs";
+import { GuardConfigError, isConfigBlocked, openGuardConfig, writePrivateFile } from "./config-store.mjs";
+import { changeDomain } from "./guard-settings.mjs";
+import {
+  diagnosticSummary, publicClashMeta, publicEvent, publicExitCheck, publicIsolatedCore, publicKernelStatus,
+  publicResult, publicSystemHealth, redactText
+} from "./public-state.mjs";
+import {
+  browserPolicyChange, editShellBlock, HostSettingsError, SHELL_MARKER_END, SHELL_MARKER_START, writeHostFile
+} from "./host-settings.mjs";
+import { applyConfigTransaction, createConfigQueue } from "./config-transaction.mjs";
 import {
   probeClaudeDesktop,
-  probeDeviceIdentity,
   probeTunMode,
-  probeUdpLeaks,
-  rotateDeviceIdentity
+  probeUdpLeaks
 } from "./system-probes.mjs";
 
-const APP_VERSION = "2.1.0";
+import { APP_VERSION } from "./version.mjs";
+import {
+  findApp, findClaudeCli, localeLanguages, loginConfigLine, resolveLocale, resolvePorts, shellSingleQuote, systemTimeZone
+} from "./runtime-paths.mjs";
+
+const { ui: UI_PORT, proxy: GUARD_PROXY_PORT, core: ISOLATED_CORE_PORT } = resolvePorts();
+const LOCALE = resolveLocale();
+const LANGUAGES = localeLanguages(LOCALE);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -46,9 +65,6 @@ const VERGE_YAML_PATH = path.join(CLASH_DIR, "verge.yaml");
 const SCRIPT_JS_PATH = path.join(CLASH_DIR, "profiles/Script.js");
 const MIHOMO_SOCK = "/tmp/verge/verge-mihomo.sock";
 
-const GUARD_PROXY_PORT = Number(process.env.CLAUDE_GUARD_PROXY_PORT || 17899);
-const ISOLATED_CORE_PORT = Number(process.env.CLAUDE_GUARD_CORE_PORT || 17898);
-const UI_PORT = Number(process.env.CLAUDE_GUARD_UI_PORT || 17900);
 
 const LEASE_DURATION_MS = 120_000;
 const EXIT_PROBE_INTERVAL_MS = 45_000;
@@ -71,176 +87,56 @@ const SESSION_TOKEN = crypto.randomBytes(32).toString("hex");
 fs.writeFileSync(SESSION_TOKEN_PATH, SESSION_TOKEN, { mode: 0o600 });
 try { fs.chmodSync(SESSION_TOKEN_PATH, 0o600); } catch {}
 
-const ESSENTIAL_AUTH_DOMAINS = [
-  "anthropic.com",
-  "claude.ai",
-  "claude.com",
-  "claudeusercontent.com",
-  "statsig.anthropic.com",
-  "hcaptcha.com",
-  "cloudflare.com",
-  "challenges.cloudflare.com",
-  "cloudflareinsights.com",
-  "recaptcha.net",
-  "withgoogle.com",
-  "accounts.youtube.com",
-  "apple.com",
-  "icloud.com",
-  "mzstatic.com",
-  "stripe.com",
-  "stripe.network",
-  "stytch.com",
-  "sentry.io",
-  "http-intake.logs.us5.datadoghq.com",
-  "intercom.io",
-  "intercomcdn.com",
-  "arkoselabs.com",
-  "funcaptcha.com",
-  "storage.googleapis.com"
-];
-
-const DEFAULT_CHAIN_DOMAINS = [
-  ...ESSENTIAL_AUTH_DOMAINS,
-  "ping0.cc",
-  "google.com",
-  "googleapis.com",
-  "googleusercontent.com",
-  "gstatic.com",
-  "oaistatic.com",
-  "openai.com",
-  "chatgpt.com"
-];
-
-const DEFAULT_DEVTOOL_DOMAINS = [
-  "github.com",
-  "api.github.com",
-  "raw.githubusercontent.com",
-  "githubusercontent.com",
-  "registry.npmjs.org",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "brew.sh"
-];
-
-const DEFAULT_CONFIG = {
-  useIsolatedCore: true,       // 路线2核心：启用独立 Mihomo 进程（直绑物理网卡，彻底与 Clash Verge 切订阅解耦）
-  manualPaused: false,         // 紧急熔断/手动暂停开关（持久化）
-  strictMode: true,            // true: 网关仅放行白名单域名，未知域名 Fail-Closed 拒绝
-  allowDevToolDomains: true,   // true: CLI 开发依赖域名（GitHub/npm/PyPI）也经同一家宽出口放行，避免严格模式误杀与 IP 分裂
-  autoKillBypass: true,        // true: 检测到 Clash Verge 里存在绕过连接时自动 DELETE 断开
-  allowLocalMcp: true,         // true: 仅放行本机回环 (127.0.0.1 / localhost / ::1) 本地 MCP 直连
-  maskSensitive: true,         // 界面敏感 IP 打码
-  proxySourceApp: "auto",      // 代理配置来源："auto" 或具体代理应用 ID（clash-verge / sparkle / mihomo-party / clashx / clashx-pro）
-  bindPhysicalIfaceMode: "auto", // 物理网卡绑定模式："auto"（兼容 TUN）| "always" | "off"
-  hardenCliEnv: true,          // true: 清理继承的云/API/会话环境变量并对齐出口时区与终端画像
-  disableNonEssentialTraffic: true, // true: 注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 抑制遥测与错误上报
-  claudeWorkDir: os.homedir(),
-  chainGroupName: "",
-  relayGroupName: "",
-  residentialNodeName: "",
-  normalGroupName: "",
-  clashMixedPort: null,
-  exitPolicy: {
-    mode: "static",            // static: 锚定固定家宽 IP；dynamic: 允许同国家/非大陆动态变化
-    expectedIp: "",
-    expectedCountry: ""
-  },
-  chainDomains: [...DEFAULT_CHAIN_DOMAINS],
-  devToolDomains: [...DEFAULT_DEVTOOL_DOMAINS],
-  directDomains: []            // 自配置模型端点的直连名单：命中后网关本机直连放行（不经家宽出口，闸门仍需开放）
-};
-
-const VALID_BIND_IFACE_MODES = ["auto", "always", "off"];
-
-function mergeUniqueDomains(saved, defaults) {
-  const base = Array.isArray(saved) && saved.length ? saved : defaults;
-  return Array.from(new Set(base.map((d) => String(d).trim().toLowerCase()).filter(Boolean)));
-}
-
-function loadConfig() {
-  try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const saved = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-      // Ensure essential Anthropic / browser-verification / OAuth domains exist
-      const mergedChain = mergeUniqueDomains(saved.chainDomains, DEFAULT_CHAIN_DOMAINS);
-      for (const reqDom of [
-        "statsig.anthropic.com",
-        "hcaptcha.com",
-        "cloudflare.com",
-        "challenges.cloudflare.com",
-        "cloudflareinsights.com",
-        "recaptcha.net",
-        "withgoogle.com",
-        "accounts.youtube.com",
-        "apple.com",
-        "icloud.com",
-        "stripe.com",
-        "stripe.network",
-        "stytch.com",
-        "sentry.io",
-        "intercom.io",
-        "intercomcdn.com",
-        "arkoselabs.com",
-        "funcaptcha.com",
-        "storage.googleapis.com"
-      ]) {
-        if (!mergedChain.includes(reqDom)) mergedChain.push(reqDom);
-      }
-      const proxySourceApp =
-        typeof saved.proxySourceApp === "string" && saved.proxySourceApp.trim()
-          ? saved.proxySourceApp.trim()
-          : DEFAULT_CONFIG.proxySourceApp;
-      const residentialNodeName =
-        typeof saved.residentialNodeName === "string" && saved.residentialNodeName.trim()
-          ? saved.residentialNodeName.trim()
-          : DEFAULT_CONFIG.residentialNodeName;
-      const bindPhysicalIfaceMode = VALID_BIND_IFACE_MODES.includes(saved.bindPhysicalIfaceMode)
-        ? saved.bindPhysicalIfaceMode
-        : DEFAULT_CONFIG.bindPhysicalIfaceMode;
-      return {
-        ...DEFAULT_CONFIG,
-        ...saved,
-        proxySourceApp,
-        residentialNodeName,
-        bindPhysicalIfaceMode,
-        hardenCliEnv: typeof saved.hardenCliEnv === "boolean" ? saved.hardenCliEnv : DEFAULT_CONFIG.hardenCliEnv,
-        disableNonEssentialTraffic:
-          typeof saved.disableNonEssentialTraffic === "boolean"
-            ? saved.disableNonEssentialTraffic
-            : DEFAULT_CONFIG.disableNonEssentialTraffic,
-        exitPolicy: normalizeExitPolicy(saved.exitPolicy || DEFAULT_CONFIG.exitPolicy),
-        chainDomains: mergedChain,
-        devToolDomains: mergeUniqueDomains(saved.devToolDomains, DEFAULT_DEVTOOL_DOMAINS),
-        directDomains: (() => {
-          const n = normalizeDirectDomains(saved.directDomains, ESSENTIAL_AUTH_DOMAINS);
-          return n.ok ? n.domains : [];
-        })()
-      };
-    }
-  } catch {}
-  return {
-    ...DEFAULT_CONFIG,
-    exitPolicy: normalizeExitPolicy(DEFAULT_CONFIG.exitPolicy)
-  };
-}
-
-function saveConfig(cfg) {
-  const tmp = `${CONFIG_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, CONFIG_PATH);
-}
-
 function loadEvents() {
   try {
     if (fs.existsSync(LOGS_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(LOGS_PATH, "utf8"));
-      if (Array.isArray(parsed)) return parsed.slice(0, 300);
+      if (Array.isArray(parsed)) return parsed.slice(0, 300).map((event) => publicEvent(event, [config.residentialNodeName])).filter(Boolean);
     }
   } catch {}
   return [];
 }
 
-let config = loadConfig();
+function sensitiveNames() {
+  try {
+    return [config.residentialNodeName, ...(isolatedCore.snapshot?.relayNodes || []).map((node) => node.name)];
+  } catch {
+    return [];
+  }
+}
+
+function publicText(value) {
+  return redactText(value, { maskIp: true, names: sensitiveNames() });
+}
+
+const configStore = openGuardConfig(CONFIG_PATH);
+const queueConfigChange = createConfigQueue();
+let config = configStore.config;
+let routingChange = false;
+let runtimeConfigError = null;
+let scriptRestoreError = null;
+
+function configBlock() {
+  const status = configStore.status;
+  if (isConfigBlocked(status)) return { open: false, ...status };
+  if (routingChange) {
+    return { open: false, code: "config_applying", reason: "正在更新代理配置，等待重新校验出口" };
+  }
+  const rollbackError = scriptRestoreError || runtimeConfigError;
+  if (rollbackError) {
+    return { open: false, code: "config_rollback_failed", reason: rollbackError };
+  }
+  return null;
+}
+
+function persistGuardSettings(patch) {
+  try {
+    config = configStore.commit(configStore.prepare(patch));
+  } catch (error) {
+    if (isConfigBlocked(configStore.status)) teardownAllActiveTunnels(configStore.status.reason);
+    throw error;
+  }
+}
 let events = loadEvents();
 let persistTimer = null;
 
@@ -249,7 +145,7 @@ function scheduleSaveEvents() {
   persistTimer = setTimeout(() => {
     persistTimer = null;
     try {
-      fs.writeFileSync(LOGS_PATH, JSON.stringify(events.slice(0, 300), null, 2), { mode: 0o600 });
+      writePrivateFile(LOGS_PATH, JSON.stringify(events.slice(0, 300), null, 2));
     } catch {}
   }, 600);
 }
@@ -286,11 +182,11 @@ for (const ev of events) {
 }
 
 function addEvent(ev) {
-  const item = {
+  const item = publicEvent({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     timestamp: new Date().toISOString(),
     ...ev
-  };
+  }, sensitiveNames());
   events.unshift(item);
   if (events.length > 300) events.length = 300;
   stats.totalChecked++;
@@ -450,6 +346,7 @@ const isolatedCore = new IsolatedMihomoManager({
   relayGroupName: config.relayGroupName,
   residentialNodeName: config.residentialNodeName,
   proxySourceApp: config.proxySourceApp,
+  singleProxy: config.singleProxy,
   bindPhysicalIfaceMode: config.bindPhysicalIfaceMode,
   onEvent: addEvent
 });
@@ -532,6 +429,8 @@ function crossVerifyConfiguredExit() {
 }
 
 function getGateEvaluation() {
+  const blocked = configBlock();
+  if (blocked) return blocked;
   if (config.manualPaused) {
     return { open: false, code: "manual_paused", reason: "用户已手动暂停外网（紧急熔断模式）" };
   }
@@ -583,8 +482,169 @@ function getGateEvaluation() {
   return { open: true, code: "open", reason: "独立链式出口与安全租约已验证" };
 }
 
+function pendingExitCheck(reason) {
+  return { ok: false, obs: null, verdict: { state: "unknown", reason }, error: reason };
+}
+
+function invalidateExitLease(reason) {
+  exitLease.leaseExpiresAt = 0;
+  exitLease.verdict = { state: "unknown", reason };
+  exitLease.obs = null;
+  exitLease.error = null;
+  runtimeStatus.lastExitCheck = null;
+}
+
+async function withRoutingChange(operation) {
+  const reason = "代理配置正在变更，需重新校验出口";
+  routingChange = true;
+  invalidateExitLease(reason);
+  teardownAllActiveTunnels(reason);
+  try {
+    await lastExitProbePromise?.catch(() => {});
+    return await operation();
+  } finally {
+    routingChange = false;
+  }
+}
+
+async function verifyClashSelection(candidate) {
+  const block = getProxySelectionBlock(candidate, "", readClashMeta().mixedPort);
+  if (block) throw new Error(block.reason);
+  const { proxies = {} } = await mihomoRequest("GET", "/proxies");
+  const exit = proxies[candidate.residentialNodeName];
+  const relay = proxies[exit?.["dialer-proxy"]]?.now;
+  if (proxies[candidate.chainGroupName]?.now !== candidate.residentialNodeName ||
+      !relay || /^(DIRECT|REJECT|REJECT-DROP)$/i.test(relay)) {
+    throw new Error("Clash 兼容模式未采用所选链式出口");
+  }
+}
+
+const SETUP_APPLY_FAILED = "节点未能启用，已保留原配置。请确认节点可用、网络正常后重试";
+
+function commitVerifiedExitLease(result) {
+  if (!result?.verified || !result.obs || result.verdict?.state !== "passed") return;
+  exitLease.lastProbeAt = result.obs.checkedAt || new Date().toISOString();
+  exitLease.obs = result.obs;
+  exitLease.error = null;
+  exitLease.verdict = result.verdict;
+  exitLease.leaseExpiresAt = config.manualPaused ? 0 : Date.now() + LEASE_DURATION_MS;
+  if (!config.manualPaused) {
+    runtimeStatus.lastExitCheck = {
+      ok: true,
+      latencyMs: result.obs.latencyMs,
+      ip: config.maskSensitive ? maskIpInText(result.obs.ip) : result.obs.ip,
+      loc: result.obs.country,
+      colo: result.obs.colo,
+      timezone: result.obs.timezone,
+      source: result.obs.source,
+      consistent: result.cross ? result.cross.consistent : undefined,
+      at: result.obs.checkedAt
+    };
+  }
+}
+
+async function changeGuardSettings(rawPatch, options = null) {
+  const previous = config;
+  const setup = options?.setup || null;
+  const rebindAnchor = Boolean(options?.rebindAnchor);
+  const { patch } = prepareStaticAnchorMigration(previous, rawPatch, {
+    isSetup: Boolean(setup),
+    rebindAnchor
+  });
+  const candidate = configStore.prepare(patch);
+  const sourceChanged = candidate.proxySourceApp !== previous.proxySourceApp;
+  const nodeChanged = candidate.residentialNodeName !== previous.residentialNodeName;
+  const singleChanged = candidate.singleProxy !== previous.singleProxy;
+  const bindingChanged = candidate.bindPhysicalIfaceMode !== previous.bindPhysicalIfaceMode;
+  const modeChanged = candidate.useIsolatedCore !== previous.useIsolatedCore;
+  if (!setup && isSnapshotOnlySource(candidate.proxySourceApp) && (sourceChanged || (nodeChanged && candidate.residentialNodeName) || singleChanged)) {
+    throw new GuardConfigError("导入的节点需要通过首次设置向导重新选择", 409, "setup_required_for_source");
+  }
+  const needsCoreChange = sourceChanged || nodeChanged || singleChanged || bindingChanged || modeChanged || Boolean(setup);
+  const needsRecheck = needsCoreChange || candidate.manualPaused !== previous.manualPaused ||
+    JSON.stringify(candidate.exitPolicy) !== JSON.stringify(previous.exitPolicy);
+  if (!needsRecheck) {
+    persistGuardSettings(patch);
+    return { status: "saved", verified: false, exitCheck: null };
+  }
+
+  let exitResult = null;
+  let committed = false;
+  try {
+    await withRoutingChange(async () => {
+      const previousCore = needsCoreChange ? isolatedCore.captureConfigChange() : null;
+      config = await applyConfigTransaction(configStore, candidate, {
+        async apply() {
+          if (!needsCoreChange) return;
+          isolatedCore.updateOptions(candidate);
+          if (!candidate.useIsolatedCore || !candidate.residentialNodeName) {
+            if (candidate.residentialNodeName && (modeChanged || nodeChanged)) {
+              await verifyClashSelection(candidate);
+            }
+            if (previous.useIsolatedCore && isolatedCore.child) await isolatedCore.stop();
+            if (!candidate.residentialNodeName) isolatedCore.rememberSnapshot(null);
+            return;
+          }
+          const verifyExit = async () => {
+            exitResult = await verifyCandidateExit({
+              candidate,
+              getProxyCredentials: () => isolatedCore.getProxyCredentials(),
+              crossVerify: crossVerifyExitViaProxy,
+              probeExit: probeExitViaProxy,
+              evaluateExitPolicy,
+              forceCross: Boolean(setup?.verify || rebindAnchor),
+              isSetup: Boolean(setup)
+            });
+          };
+          try {
+            if (sourceChanged || nodeChanged || singleChanged || setup) {
+              await isolatedCore.syncFromClashAndRestart(setup?.input, { verifyExit });
+            } else {
+              const status = await isolatedCore.start();
+              if (!status.online || !status.chainHealthy || !status.relayHealthy) {
+                throw new Error(status.error || "独立核心未能采用所选出口");
+              }
+              await verifyExit();
+            }
+          } catch (error) {
+            if (setup && !(error instanceof SetupError) && !(error instanceof GuardConfigError)) {
+              throw new SetupError(SETUP_APPLY_FAILED);
+            }
+            throw error;
+          }
+        },
+        async rollback() {
+          if (previousCore) await isolatedCore.restoreConfigChange(previousCore, previous);
+        }
+      });
+      if (needsCoreChange) runtimeConfigError = null;
+      committed = true;
+    });
+    if (exitResult?.verified) commitVerifiedExitLease(exitResult);
+    return {
+      status: exitResult?.status || (config.manualPaused ? "paused_pending" : "saved"),
+      verified: Boolean(exitResult?.verified),
+      exitCheck: exitResult
+    };
+  } catch (error) {
+    if (error.code === "config_rollback_failed") runtimeConfigError = error.message;
+    throw error;
+  } finally {
+    if (!config.manualPaused && !(committed && exitResult?.verified)) {
+      runExitLeaseCheck({ force: true }).catch(() => {});
+    }
+  }
+}
+
 async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
-  if (lastExitProbePromise && !force) return lastExitProbePromise;
+  const blocked = configBlock();
+  if (blocked) return pendingExitCheck(blocked.reason);
+  if (config.manualPaused) return pendingExitCheck("用户已手动暂停外网（紧急熔断模式）");
+  if (lastExitProbePromise) {
+    if (!force) return lastExitProbePromise;
+    await lastExitProbePromise.catch(() => {});
+    return runExitLeaseCheck({ force, rebindAnchor });
+  }
 
   const task = (async () => {
     exitLease.probing = true;
@@ -602,6 +662,7 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
 
       if (config.useIsolatedCore) {
         const cs = await isolatedCore.pollHealth();
+        if (routingChange) return pendingExitCheck("代理配置正在变更");
         if (!cs.online || !cs.chainHealthy || !cs.relayHealthy) {
           exitLease.verdict = { state: "failed", reason: `独立核心链路不可用：${cs.error || "链式/中转未就绪"}` };
           exitLease.leaseExpiresAt = 0;
@@ -622,6 +683,7 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
 
       if (needsCrossVerify) {
         cross = await crossVerifyExitViaProxy(proxyOpts);
+        if (routingChange) return pendingExitCheck("代理配置正在变更");
         exitLease.lastProbeAt = new Date().toISOString();
 
         if (!cross || !cross.ok) {
@@ -699,12 +761,9 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
         );
         if (preCheck.state === "passed") {
           if (rebindAnchor) {
-            config.exitPolicy = normalizeExitPolicy({
-              ...config.exitPolicy,
-              expectedIp: cross.ip,
-              expectedCountry: cross.country
+            persistGuardSettings({
+              exitPolicy: { expectedIp: cross.ip, expectedCountry: cross.country }
             });
-            saveConfig(config);
             addEvent({
               action: "allowed",
               category: "system",
@@ -719,12 +778,9 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
               reason: `双源交叉验证一致（${cross.source || "双源"}），非大陆家宽出口 ${cross.ip}（${cross.country}${cross.timezone ? " / " + cross.timezone : ""}），已更新静态基准锚点。`
             });
           } else if (config.exitPolicy.mode === "static" && !config.exitPolicy.expectedIp) {
-            config.exitPolicy = normalizeExitPolicy({
-              ...config.exitPolicy,
-              expectedIp: cross.ip,
-              expectedCountry: config.exitPolicy.expectedCountry || cross.country
+            persistGuardSettings({
+              exitPolicy: { expectedIp: cross.ip, expectedCountry: config.exitPolicy.expectedCountry || cross.country }
             });
-            saveConfig(config);
             addEvent({
               action: "allowed",
               category: "system",
@@ -742,6 +798,7 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
         }
       } else {
         obs = await probeExitViaProxy(proxyOpts);
+        if (routingChange) return pendingExitCheck("代理配置正在变更");
         exitLease.lastProbeAt = new Date().toISOString();
 
         if (!obs.ok) {
@@ -795,6 +852,12 @@ async function runExitLeaseCheck({ force = false, rebindAnchor = false } = {}) {
       }
 
       return { ok: true, obs, cross, verdict };
+    } catch (error) {
+      const reason = error instanceof GuardConfigError ? error.message : "出口校验失败，等待重新检查";
+      invalidateExitLease(reason);
+      exitLease.error = reason;
+      teardownAllActiveTunnels(reason);
+      return { ...pendingExitCheck(reason), cross: null };
     } finally {
       exitLease.probing = false;
       broadcast("state", getPublicState());
@@ -928,8 +991,23 @@ function isClaudeTarget(host, proc) {
 let lastDriftAlertAt = 0;
 
 async function pollMihomo() {
+  if (configBlock() || !config.residentialNodeName) return;
+  const observedConfig = config;
   if (config.useIsolatedCore) {
     await isolatedCore.pollHealth();
+    if (!config.autoKillBypass || config !== observedConfig || configBlock()) {
+      runtimeStatus = {
+        ...runtimeStatus,
+        mihomoOnline: false,
+        chainHealthy: false,
+        relayHealthy: false,
+        rulesHealthy: false,
+        activeConnectionsCount: 0,
+        activeClients: [],
+        error: null
+      };
+      return;
+    }
   }
 
   try {
@@ -940,6 +1018,7 @@ async function pollMihomo() {
       mihomoRequest("GET", "/rules").catch(() => ({ rules: [] }))
     ]);
 
+    if (configBlock() || config !== observedConfig) return;
     const proxies = proxiesResp.proxies || {};
     const clashRouteConfigured = Boolean(config.chainGroupName && config.residentialNodeName);
     const chainGroup = proxies[config.chainGroupName] || {};
@@ -1251,6 +1330,9 @@ function forwardTcpViaUpstream(clientSocket, host, port, onConnected) {
 function evaluateGatewayRequest(host, port, protocol, clientLabel = "网关客户端 (Claude Code / 隔离浏览器)") {
   stats.gatewayRequests++;
   const target = `${host}:${port}`;
+
+  const configuration = configBlock();
+  if (configuration) return { allow: false, reason: configuration.reason };
 
   // 1. Loopback MCP direct (strictly loopback ONLY: 127.0.0.1 / localhost / ::1)
   if (config.allowLocalMcp && isLoopbackHost(host)) {
@@ -1649,11 +1731,15 @@ async function getBrowserWebRtcPolicy() {
   return res;
 }
 
-function updateScriptJsFlags(newFlags, extraDomainToAdd) {
+async function updateScriptJsFlags(newFlags, extraDomainToAdd) {
   if (!fs.existsSync(SCRIPT_JS_PATH)) {
     throw new Error("未找到 Clash Verge 全局 Script.js");
   }
-  let raw = fs.readFileSync(SCRIPT_JS_PATH, "utf8");
+  configStore.prepare({});
+  const original = fs.readFileSync(SCRIPT_JS_PATH, "utf8");
+  const mode = fs.statSync(SCRIPT_JS_PATH).mode & 0o777;
+  let raw = original;
+  let domainToSave = "";
 
   if (newFlags) {
     const cfgRegex = /(const\s+claudeGuardConfig\s*=\s*)(\{[\s\S]*?\});/;
@@ -1676,20 +1762,36 @@ function updateScriptJsFlags(newFlags, extraDomainToAdd) {
       arr.push(ruleStr);
       raw = raw.replace(domRegex, `$1${JSON.stringify(arr, null, 2)};`);
     }
-    if (!config.chainDomains.includes(dom)) {
-      config.chainDomains.push(dom);
-      saveConfig(config);
-    }
+    domainToSave = dom;
   }
 
-  const tmpPath = path.join(STATE_DIR, "Script.check.js");
-  fs.writeFileSync(tmpPath, raw);
-  return execFileAsync("node", ["--check", tmpPath]).then(() => {
-    fs.unlinkSync(tmpPath);
-    fs.writeFileSync(SCRIPT_JS_PATH, raw);
-    clashMetaCachedAt = 0;
-    return readClashMeta(true);
-  });
+  const tmpPath = path.join(STATE_DIR, `Script.check-${crypto.randomUUID()}.js`);
+  try {
+    fs.writeFileSync(tmpPath, raw, { mode: 0o600, flag: "wx" });
+    await execFileAsync("node", ["--check", tmpPath]);
+  } finally {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+  if (fs.readFileSync(SCRIPT_JS_PATH, "utf8") !== original) {
+    throw new GuardConfigError("Script.js 已在其他程序中修改，请刷新后重试", 409);
+  }
+  writePrivateFile(SCRIPT_JS_PATH, raw, mode);
+  try {
+    if (domainToSave && !config.chainDomains.includes(domainToSave)) {
+      persistGuardSettings({ chainDomains: [...config.chainDomains, domainToSave] });
+    }
+  } catch (error) {
+    try {
+      writePrivateFile(SCRIPT_JS_PATH, original, mode);
+    } catch {
+      scriptRestoreError = "配置保存失败，且未能恢复 Script.js，请核对宿主机规则后重启 ClaudeGuard。";
+      teardownAllActiveTunnels(scriptRestoreError);
+      throw new GuardConfigError(scriptRestoreError, 503, "config_rollback_failed");
+    }
+    throw error;
+  }
+  clashMetaCachedAt = 0;
+  return readClashMeta(true);
 }
 
 function maskIpInText(str) {
@@ -1726,17 +1828,11 @@ function getSafeExitTimezone(explicitTz) {
   if (/^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/.test(raw)) {
     return raw;
   }
-  return "America/Los_Angeles";
+  return systemTimeZone();
 }
 
 function findClaudeCliBinary() {
-  const candidates = [
-    path.join(os.homedir(), ".local/bin/claude"),
-    "/opt/homebrew/bin/claude",
-    "/usr/local/bin/claude",
-    path.join(os.homedir(), ".npm-global/bin/claude")
-  ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  return findClaudeCli();
 }
 
 const HARDENED_UNSET_VARS = [
@@ -1791,8 +1887,8 @@ function buildProxyEnvMap(exitTz) {
   if (config.hardenCliEnv) {
     Object.assign(env, {
       TZ: safeTz,
-      LANG: "en_US.UTF-8",
-      LC_ALL: "en_US.UTF-8",
+      LANG: LOCALE,
+      LC_ALL: LOCALE,
       TERM_PROGRAM: "Apple_Terminal"
     });
   }
@@ -1828,14 +1924,11 @@ function buildCliEnvPayload() {
     },
     leaseDurationSec: LEASE_DURATION_MS / 1000,
     claudeBin: findClaudeCliBinary(),
+    supportsLoginConfigDir: true,
     env: buildProxyEnvMap(tz),
     unset: config.hardenCliEnv ? HARDENED_UNSET_VARS : [],
     unsetPrefixes: config.hardenCliEnv ? HARDENED_UNSET_PREFIXES : []
   };
-}
-
-function shellSingleQuote(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
 function buildHardenedCliShellPrefix(exitTz, { multiline = false, indent = "    " } = {}) {
@@ -1876,7 +1969,7 @@ function pruneStaleLauncherScripts(dir, maxAgeMs = 5 * 60_000) {
   } catch {}
 }
 
-function writeCliLauncherScript({ workDir, claudeBin, banner, exitTz }) {
+function writeCliLauncherScript({ workDir, claudeBin, banner, exitTz, loginOnly = false, loginLine = "" }) {
   let targetDir = LAUNCHERS_DIR;
   if (Buffer.byteLength(`/bin/sh ${shellSingleQuote(path.join(targetDir, "cli-0000000000000-00000000.sh"))}`, "utf8") > 512) {
     targetDir = path.join("/tmp", `claudeguard-${process.getuid()}`, "launchers");
@@ -1895,11 +1988,12 @@ function writeCliLauncherScript({ workDir, claudeBin, banner, exitTz }) {
     `trap 'rm -f -- "$_cg_self" 2>/dev/null || true' EXIT`,
     `cd ${shellSingleQuote(workDir)} || exit 1`,
     hardenedLines,
+    ...(loginOnly ? [loginLine] : []),
     "clear 2>/dev/null || true",
     `printf '%s\\n' ${shellSingleQuote(banner)}`,
     `rm -f -- "$_cg_self" 2>/dev/null || true`,
     "unset _cg_self",
-    `exec ${shellSingleQuote(claudeBin)}`,
+    `exec ${shellSingleQuote(claudeBin)}${loginOnly ? " auth login" : ""}`,
     ""
   ].join("\n");
 
@@ -1939,50 +2033,12 @@ async function refreshKernelStatus() {
   }
 }
 
-let cachedDeviceIdentity = null;
-let cachedDeviceIdentityAt = 0;
-
-function getCachedDeviceIdentity(force = false) {
-  if (!force && cachedDeviceIdentity && Date.now() - cachedDeviceIdentityAt < 5000) {
-    return cachedDeviceIdentity;
-  }
-  try {
-    cachedDeviceIdentity = probeDeviceIdentity();
-    cachedDeviceIdentityAt = Date.now();
-  } catch (err) {
-    cachedDeviceIdentity = {
-      exists: false,
-      path: path.join(os.homedir(), ".claude.json"),
-      userID: null,
-      machineID: null,
-      userIdShort: null,
-      machineIdShort: null,
-      hasOauthAccount: false,
-      email: null,
-      claudeRunning: false,
-      error: err.message
-    };
-    cachedDeviceIdentityAt = Date.now();
-  }
-  return cachedDeviceIdentity;
-}
-
 function getSystemHealthSnapshot() {
   let tun = null;
   let udpLeaks = null;
   let desktop = null;
   try {
-    const rawTun = probeTunMode();
-    if (rawTun && typeof rawTun === "object") {
-      tun = config.maskSensitive
-        ? {
-            ...rawTun,
-            ip: rawTun.ip ? maskIpInText(rawTun.ip) : rawTun.ip,
-            publicRoute: rawTun.publicRoute ? maskIpInText(rawTun.publicRoute) : rawTun.publicRoute,
-            reason: rawTun.reason ? maskIpInText(rawTun.reason) : rawTun.reason
-          }
-        : rawTun;
-    }
+    tun = probeTunMode();
   } catch {}
   try {
     udpLeaks = probeUdpLeaks();
@@ -1990,18 +2046,16 @@ function getSystemHealthSnapshot() {
   try {
     desktop = probeClaudeDesktop();
   } catch {}
-  const identity = getCachedDeviceIdentity(false);
-  return {
-    tun,
-    udpLeaks,
-    desktop,
-    identity,
-    kernel: cachedKernelStatus
-  };
+  return publicSystemHealth(
+    { tun, udpLeaks, desktop, kernel: cachedKernelStatus },
+    { maskIp: config.maskSensitive }
+  );
 }
 
+let stateRevision = 0;
+
 function getPublicState() {
-  const clashMeta = readClashMeta();
+  const clashMeta = publicClashMeta(readClashMeta());
   const gate = getGateEvaluation();
   const leaseRemainingSec = Math.max(0, Math.floor((exitLease.leaseExpiresAt - Date.now()) / 1000));
   const maskedEvents = config.maskSensitive
@@ -2020,7 +2074,8 @@ function getPublicState() {
     hasAnchor: Boolean(config.exitPolicy.expectedIp)
   };
 
-  return {
+  const state = {
+    revision: ++stateRevision,
     version: APP_VERSION,
     gatewayPort: GUARD_PROXY_PORT,
     corePort: ISOLATED_CORE_PORT,
@@ -2029,14 +2084,14 @@ function getPublicState() {
       ...config,
       exitPolicy: maskedExitPolicy
     },
+    configStatus: (scriptRestoreError || runtimeConfigError) && !isConfigBlocked(configStore.status)
+      ? { code: "config_rollback_failed", reason: scriptRestoreError || runtimeConfigError }
+      : configStore.status,
     gate: {
       ...gate,
       reason: maskIpInText(gate.reason)
     },
-    isolatedCore: {
-      ...isolatedCore.status,
-      physicalIp: config.maskSensitive ? maskIpInText(isolatedCore.status.physicalIp) : isolatedCore.status.physicalIp
-    },
+    isolatedCore: publicIsolatedCore(isolatedCore.status, { maskIp: config.maskSensitive, names: sensitiveNames() }),
     exitLease: {
       probing: exitLease.probing,
       lastProbeAt: exitLease.lastProbeAt,
@@ -2060,12 +2115,129 @@ function getPublicState() {
     systemHealth: getSystemHealthSnapshot(),
     claudeInstalled: {
       claudeCode: Boolean(findClaudeCliBinary()),
-      claudeDesktop: fs.existsSync("/Applications/Claude.app"),
-      edge: fs.existsSync("/Applications/Microsoft Edge.app"),
-      chrome: fs.existsSync("/Applications/Google Chrome.app")
+      claudeDesktop: Boolean(findApp("Claude")),
+      helm: Boolean(findApp("Helm")),
+      edge: Boolean(findApp("Microsoft Edge")),
+      chrome: Boolean(findApp("Google Chrome"))
     },
     events: maskedEvents
   };
+  state.diagnostic = diagnosticSummary(state);
+  return state;
+}
+
+// ----------------- Reversible host settings (shell alias, browser policy) -----------------
+const HOST_RECORD_PATH = path.join(STATE_DIR, "host-settings.json");
+const WEBRTC_DOMAINS = { edge: "com.microsoft.Edge", chrome: "com.google.Chrome" };
+
+function readHostRecord() {
+  let raw;
+  try {
+    raw = fs.readFileSync(HOST_RECORD_PATH, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw new HostSettingsError("宿主机设置记录无法读取，已拒绝修改。", "record_unreadable");
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  throw new HostSettingsError("宿主机设置记录已损坏，已拒绝修改。请核对后删除 host-settings.json 再重试。", "record_unreadable");
+}
+
+function writeHostRecord(record) {
+  writePrivateFile(HOST_RECORD_PATH, `${JSON.stringify(record, null, 2)}\n`);
+}
+
+function readBrowserManaged() {
+  try {
+    const browsers = readHostRecord().browsers || {};
+    return { edge: Boolean(browsers.edge), chrome: Boolean(browsers.chrome) };
+  } catch {
+    return { edge: false, chrome: false };
+  }
+}
+
+function sendHostError(res, error) {
+  const safe = error instanceof HostSettingsError || error instanceof GuardConfigError;
+  const status = error?.code === "confirm_required" || error?.code === "invalid_request" ? 400 : safe ? 409 : 500;
+  return sendJson(res, status, { ok: false, error: safe ? error.message : "操作失败，请核对当前设置。" });
+}
+
+async function readBrowserWebRtc(domain) {
+  try {
+    const out = await execFileAsync("defaults", ["read", domain, "WebRtcIPHandling"]);
+    return String(out.stdout || "").trim() || null;
+  } catch (error) {
+    if (/does not exist/i.test(String(error?.message || error?.stderr || ""))) return null;
+    throw new HostSettingsError("无法读取浏览器当前设置，已拒绝修改。", "read_failed");
+  }
+}
+
+async function changeBrowserWebRtc(key, enabled) {
+  const domain = WEBRTC_DOMAINS[key];
+  const current = await readBrowserWebRtc(domain);
+  const record = readHostRecord();
+  const change = browserPolicyChange(current, record.browsers?.[key] ?? null, enabled);
+  if (change.action === "noop") return;
+  const browsers = { ...record.browsers };
+  if (change.record) browsers[key] = change.record;
+  else delete browsers[key];
+  writeHostRecord({ ...record, browsers });
+  try {
+    if (change.action === "delete") await execFileAsync("defaults", ["delete", domain, "WebRtcIPHandling"]);
+    else await execFileAsync("defaults", ["write", domain, "WebRtcIPHandling", "-string", change.value]);
+  } catch {
+    writeHostRecord(record);
+    throw new HostSettingsError("浏览器设置写入失败，已保留原状态。", "write_failed");
+  }
+}
+
+async function changeShellAlias(remove) {
+  const zshrc = path.join(os.homedir(), ".zshrc");
+  let content = "";
+  try {
+    content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(zshrc));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw new HostSettingsError("~/.zshrc 无法按 UTF-8 读取，已拒绝修改。", "read_failed");
+  }
+  const record = readHostRecord();
+  let nextBlock = null;
+  if (!remove) {
+    const hardenedBody = buildHardenedCliShellPrefix(getSafeExitTimezone(), { multiline: true });
+    nextBlock = [
+      SHELL_MARKER_START,
+      "unalias claudeg 2>/dev/null || true",
+      "claudeg() {",
+      "  (",
+      hardenedBody,
+      '    command claude "$@"',
+      "  )",
+      "}",
+      SHELL_MARKER_END
+    ].join("\n") + "\n";
+  }
+  const edit = editShellBlock(content, record.shell?.installed ?? null, nextBlock);
+  if (edit.content === content && (record.shell?.installed ?? null) === edit.installed) {
+    return { path: "~/.zshrc", changed: false };
+  }
+  const nextRecord = { ...record };
+  if (edit.installed) nextRecord.shell = { installed: edit.installed };
+  else delete nextRecord.shell;
+  if (edit.content !== content) writeHostFile(zshrc, edit.content);
+  try {
+    writeHostRecord(nextRecord);
+  } catch {
+    if (edit.content !== content) {
+      try {
+        writeHostFile(zshrc, content);
+      } catch {
+        throw new HostSettingsError("恢复记录和 Shell 回滚均失败，请手动检查 ~/.zshrc。", "rollback_failed");
+      }
+    }
+    throw new HostSettingsError("无法保存恢复记录，已撤销对 ~/.zshrc 的修改。", "record_unwritable");
+  }
+  return { path: "~/.zshrc", changed: true, removed: remove };
 }
 
 // ----------------- Hardened Local UI & API Server (P0 Auth + Host/Origin Checks) -----------------
@@ -2114,6 +2286,37 @@ function checkApiAuth(req, url) {
   return { ok: true };
 }
 
+const SETUP_RESERVED_PORTS = [GUARD_PROXY_PORT, ISOLATED_CORE_PORT, UI_PORT];
+const SAFE_BODY_ERRORS = new Set(["Request body too large", "Invalid JSON body", "Content-Type must be application/json"]);
+
+function validateSetupBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new GuardConfigError("请求格式无效");
+  const source = typeof body.proxySourceApp === "string" ? body.proxySourceApp.trim().toLowerCase() : "";
+  if (!source || source === "auto" || !isSupportedProxySource(source)) throw new GuardConfigError("请明确选择代理来源");
+  const nodeName = typeof body.residentialNodeName === "string" ? body.residentialNodeName.trim() : "";
+  if (!nodeName) throw new GuardConfigError("请选择出口节点");
+  if (typeof body.singleProxy !== "boolean") throw new GuardConfigError("请选择普通或链式模式");
+  if (body.exitMode !== "static" && body.exitMode !== "dynamic") throw new GuardConfigError("出口策略必须为 static 或 dynamic");
+  const custom = isSnapshotOnlySource(source);
+  if (custom) {
+    if (source !== "yaml" && !body.singleProxy) throw new GuardConfigError("手动或本机代理只能作为普通单代理使用");
+    const nodes = setupNodes(source, body.input, SETUP_RESERVED_PORTS);
+    if (!nodes.some((node) => String(node.name).trim() === nodeName)) throw new GuardConfigError("所选节点不在导入结果中");
+  }
+  if (Object.hasOwn(body, "rebindAnchor") && typeof body.rebindAnchor !== "boolean") {
+    throw new GuardConfigError("rebindAnchor 必须是布尔值");
+  }
+  if (!findBestMihomoBinary(STATE_DIR)) throw new GuardConfigError("请先安装 Mihomo 内核后再验证", 409, "kernel_missing");
+  return {
+    source,
+    nodeName,
+    singleProxy: body.singleProxy,
+    exitMode: body.exitMode,
+    rebindAnchor: body.rebindAnchor === true,
+    input: custom ? body.input : undefined
+  };
+}
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const ct = String(req.headers["content-type"] || "").toLowerCase();
@@ -2160,6 +2363,14 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function sendConfigError(res, error) {
+  const status = error instanceof GuardConfigError ? error.status : 400;
+  const body = { ok: false, error: maskIpInText(error.message), state: getPublicState() };
+  if (error instanceof GuardConfigError) body.code = error.code;
+  broadcast("state", body.state);
+  return sendJson(res, status, body);
+}
+
 const uiServer = http.createServer(async (req, res) => {
   if (!isValidLocalHostHeader(req)) {
     return sendJson(res, 403, { ok: false, error: "Forbidden Host" });
@@ -2197,9 +2408,8 @@ const uiServer = http.createServer(async (req, res) => {
       pollMihomo(),
       refreshKernelStatus()
     ]);
-    getCachedDeviceIdentity(true);
     const browserPolicy = await getBrowserWebRtcPolicy();
-    return sendJson(res, 200, { ...getPublicState(), browserPolicy });
+    return sendJson(res, 200, { ...getPublicState(), browserPolicy, browserManaged: readBrowserManaged() });
   }
 
   if (url.pathname === "/api/proxy/sources" && req.method === "GET") {
@@ -2210,10 +2420,12 @@ const uiServer = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         sources,
-        kernel,
+        kernel: publicKernelStatus(kernel),
+        setup: { maxBodyBytes: MAX_API_BODY_BYTES },
         current: {
           proxySourceApp: config.proxySourceApp,
           residentialNodeName: config.residentialNodeName,
+          singleProxy: config.singleProxy,
           bindPhysicalIfaceMode: config.bindPhysicalIfaceMode
         }
       });
@@ -2222,155 +2434,124 @@ const uiServer = http.createServer(async (req, res) => {
     }
   }
 
-  if (url.pathname === "/api/config" && req.method === "POST") {
+  if (url.pathname === "/api/setup/preview" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
+      const source = typeof body?.proxySourceApp === "string" ? body.proxySourceApp.trim().toLowerCase() : "";
+      if (!isSnapshotOnlySource(source)) throw new SetupError("该来源不需要预览导入");
+      return sendJson(res, 200, { ok: true, nodes: previewSetupNodes(source, body.input, SETUP_RESERVED_PORTS) });
+    } catch (error) {
+      const safe = error instanceof SetupError || SAFE_BODY_ERRORS.has(error.message);
+      return sendJson(res, 400, { ok: false, error: safe ? error.message : "无法读取输入，请检查后重试" });
+    }
+  }
 
-      // Validate new typed fields before mutating config
-      if (Object.prototype.hasOwnProperty.call(body, "bindPhysicalIfaceMode")) {
-        if (!VALID_BIND_IFACE_MODES.includes(body.bindPhysicalIfaceMode)) {
-          return sendJson(res, 400, {
-            ok: false,
-            error: `bindPhysicalIfaceMode 无效，必须为 ${VALID_BIND_IFACE_MODES.join(" / ")}`
-          });
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(body, "residentialNodeName")) {
-        if (typeof body.residentialNodeName !== "string" || !body.residentialNodeName.trim()) {
-          return sendJson(res, 400, { ok: false, error: "residentialNodeName 必须为非空字符串" });
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(body, "proxySourceApp")) {
-        if (typeof body.proxySourceApp !== "string" || !body.proxySourceApp.trim()) {
-          return sendJson(res, 400, { ok: false, error: "proxySourceApp 必须为非空字符串" });
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(body, "hardenCliEnv") && typeof body.hardenCliEnv !== "boolean") {
-        return sendJson(res, 400, { ok: false, error: "hardenCliEnv 必须为布尔值" });
-      }
-      if (
-        Object.prototype.hasOwnProperty.call(body, "disableNonEssentialTraffic") &&
-        typeof body.disableNonEssentialTraffic !== "boolean"
-      ) {
-        return sendJson(res, 400, { ok: false, error: "disableNonEssentialTraffic 必须为布尔值" });
-      }
-      if (Object.prototype.hasOwnProperty.call(body, "directDomains")) {
-        const normalized = normalizeDirectDomains(body.directDomains, ESSENTIAL_AUTH_DOMAINS);
-        if (!normalized.ok) {
-          return sendJson(res, 400, { ok: false, error: normalized.error });
-        }
-        body.directDomains = normalized.domains;
-      }
-
-      const prevPaused = config.manualPaused;
-      const prevIsolated = config.useIsolatedCore;
-      const prevProxySourceApp = config.proxySourceApp;
-      const prevResidentialNodeName = config.residentialNodeName;
-      const prevBindMode = config.bindPhysicalIfaceMode;
-
-      const allowedKeys = [
-        "useIsolatedCore", "manualPaused", "strictMode", "allowDevToolDomains",
-        "autoKillBypass", "allowLocalMcp", "maskSensitive", "claudeWorkDir",
-        "chainDomains", "devToolDomains", "directDomains", "exitPolicy",
-        "proxySourceApp", "residentialNodeName", "bindPhysicalIfaceMode",
-        "hardenCliEnv", "disableNonEssentialTraffic"
-      ];
-      for (const k of allowedKeys) {
-        if (Object.prototype.hasOwnProperty.call(body, k)) {
-          if (k === "exitPolicy") {
-            config.exitPolicy = normalizeExitPolicy({ ...config.exitPolicy, ...body.exitPolicy });
-          } else if (k === "residentialNodeName" || k === "proxySourceApp") {
-            config[k] = body[k].trim();
-          } else {
-            config[k] = body[k];
-          }
-        }
-      }
-      saveConfig(config);
-
-      const sourceOrNodeChanged =
-        prevProxySourceApp !== config.proxySourceApp ||
-        prevResidentialNodeName !== config.residentialNodeName;
-      const bindModeChanged = prevBindMode !== config.bindPhysicalIfaceMode;
-
-      if ((sourceOrNodeChanged || bindModeChanged) && typeof isolatedCore.updateOptions === "function") {
-        isolatedCore.updateOptions({
-          proxySourceApp: config.proxySourceApp,
-          residentialNodeName: config.residentialNodeName,
-          bindPhysicalIfaceMode: config.bindPhysicalIfaceMode
-        });
-      }
-
-      if (!prevPaused && config.manualPaused) {
-        teardownAllActiveTunnels("用户已启用紧急暂停，立即切断所有活跃外网隧道。");
-      }
-
-      let coreWarning = null;
-      if (prevIsolated !== config.useIsolatedCore) {
-        if (config.useIsolatedCore) {
-          try {
-            if (sourceOrNodeChanged) {
-              await isolatedCore.syncFromClashAndRestart();
-            } else {
-              await isolatedCore.start();
-            }
-          } catch (err) {
-            coreWarning = err.message;
-          }
-        } else {
-          await isolatedCore.stop().catch(() => {});
-        }
-        runExitLeaseCheck({ force: true }).catch(() => {});
-      } else if (config.useIsolatedCore && (sourceOrNodeChanged || bindModeChanged)) {
-        try {
-          if (sourceOrNodeChanged) {
-            await isolatedCore.syncFromClashAndRestart();
-          } else if (bindModeChanged) {
-            await isolatedCore.stop().catch(() => {});
-            await isolatedCore.start();
-          }
-        } catch (err) {
-          coreWarning = err.message;
-        }
-        runExitLeaseCheck({ force: true }).catch(() => {});
-      } else if (body.exitPolicy) {
-        runExitLeaseCheck({ force: true }).catch(() => {});
-      }
-
+  if (url.pathname === "/api/setup/apply" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const setup = validateSetupBody(body);
+      const outcome = await queueConfigChange(() => changeGuardSettings({
+        useIsolatedCore: true,
+        proxySourceApp: setup.source,
+        residentialNodeName: setup.nodeName,
+        singleProxy: setup.singleProxy,
+        exitPolicy: { mode: setup.exitMode }
+      }, { setup: { input: setup.input, verify: true }, rebindAnchor: setup.rebindAnchor }));
       broadcast("state", getPublicState());
       return sendJson(res, 200, {
         ok: true,
-        ...(coreWarning ? { warning: coreWarning } : {}),
+        status: outcome.status,
+        verified: outcome.verified,
         state: getPublicState()
       });
-    } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message });
+    } catch (error) {
+      let safe = error;
+      if (error instanceof SetupError) safe = new GuardConfigError(error.message, 400, "invalid_setup");
+      else if (SAFE_BODY_ERRORS.has(error?.message)) safe = new GuardConfigError(error.message, 400, "invalid_setup");
+      else if (!(error instanceof GuardConfigError)) safe = new GuardConfigError(SETUP_APPLY_FAILED, 400, "invalid_setup");
+      return sendConfigError(res, safe);
+    }
+  }
+
+  if (url.pathname === "/api/config" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new GuardConfigError("配置必须是 JSON 对象");
+      }
+      if (Object.hasOwn(body, "rebindAnchor") && typeof body.rebindAnchor !== "boolean") {
+        throw new GuardConfigError("rebindAnchor 必须是布尔值");
+      }
+      const { rebindAnchor = false, ...patch } = body;
+      const outcome = await queueConfigChange(() => changeGuardSettings(patch, { rebindAnchor }));
+      broadcast("state", getPublicState());
+      return sendJson(res, 200, {
+        ok: true,
+        status: outcome.status,
+        verified: outcome.verified,
+        state: getPublicState()
+      });
+    } catch (error) {
+      return sendConfigError(res, error);
     }
   }
 
   if (url.pathname === "/api/pause" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
-      const paused = typeof body.paused === "boolean" ? body.paused : !config.manualPaused;
-      config.manualPaused = paused;
-      saveConfig(config);
-      if (paused) {
-        teardownAllActiveTunnels("已触发紧急熔断暂停，所有外部连接已切断。");
-      } else {
-        await runExitLeaseCheck({ force: true });
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          (Object.hasOwn(body, "paused") && typeof body.paused !== "boolean")) {
+        throw new GuardConfigError("paused 必须是布尔值");
       }
+      await queueConfigChange(() => changeGuardSettings({
+        manualPaused: body.paused ?? !config.manualPaused
+      }));
       broadcast("state", getPublicState());
       return sendJson(res, 200, { ok: true, paused: config.manualPaused, gate: getGateEvaluation() });
-    } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message });
+    } catch (error) {
+      return sendConfigError(res, error);
     }
   }
 
   if (url.pathname === "/api/core/sync" && req.method === "POST") {
     try {
-      await isolatedCore.syncFromClashAndRestart();
+      const exitCheck = await queueConfigChange(() => withRoutingChange(async () => {
+        configStore.prepare({});
+        if (!config.useIsolatedCore) throw new GuardConfigError("请先启用独立 Mihomo 模式", 409);
+        if (isSnapshotOnlySource(config.proxySourceApp)) {
+          throw new GuardConfigError("导入的节点不会自动同步，请在首次设置向导中重新导入", 409);
+        }
+        const syncCandidate = { ...config, exitPolicy: { ...config.exitPolicy } };
+        try {
+          const result = await syncSnapshotWithVerification({
+            core: isolatedCore,
+            config,
+            verifyExit: () => verifyCandidateExit({
+              candidate: syncCandidate,
+              getProxyCredentials: () => isolatedCore.getProxyCredentials(),
+              crossVerify: crossVerifyExitViaProxy,
+              probeExit: probeExitViaProxy,
+              evaluateExitPolicy
+            })
+          });
+          if (syncCandidate.exitPolicy.expectedIp !== config.exitPolicy.expectedIp ||
+              syncCandidate.exitPolicy.expectedCountry !== config.exitPolicy.expectedCountry) {
+            persistGuardSettings({
+              exitPolicy: {
+                expectedIp: syncCandidate.exitPolicy.expectedIp,
+                expectedCountry: syncCandidate.exitPolicy.expectedCountry
+              }
+            });
+          }
+          runtimeConfigError = null;
+          return result;
+        } catch (error) {
+          if (error?.code === "config_rollback_failed") runtimeConfigError = error.message;
+          throw error;
+        }
+      }));
       await refreshKernelStatus();
-      const exitCheck = await runExitLeaseCheck({ force: true });
+      if (exitCheck?.verified) commitVerifiedExitLease(exitCheck);
       addEvent({
         action: "allowed",
         category: "system",
@@ -2382,18 +2563,27 @@ const uiServer = http.createServer(async (req, res) => {
         attemptedRoute: `${isolatedCore.status.sourceApp || config.proxySourceApp || "代理来源"} → 冻结快照`,
         actualRoute: `独立 Mihomo (${isolatedCore.status.physicalInterface || "系统路由"})`,
         rule: "Core:Snapshot-Synced",
-        reason: `已从代理来源（${isolatedCore.status.sourceApp || config.proxySourceApp}）校验并同步独立节点快照（${isolatedCore.status.relayCount} 个中转节点 + 家宽出口），后续宿主机切订阅不再影响本守卫。`
+        reason: exitCheck?.status === "paused_pending"
+          ? `已从代理来源（${isolatedCore.status.sourceApp || config.proxySourceApp}）保存独立节点快照（当前处于手动暂停状态，恢复后将校验出口）。`
+          : `已从代理来源（${isolatedCore.status.sourceApp || config.proxySourceApp}）校验并同步独立节点快照（${isolatedCore.status.relayCount} 个中转节点 + 家宽出口），后续宿主机切订阅不再影响本守卫。`
       });
       broadcast("state", getPublicState());
-      return sendJson(res, 200, { ok: true, isolatedCore: isolatedCore.status, exitCheck });
-    } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendJson(res, 200, {
+        ok: true,
+        status: exitCheck.status,
+        verified: exitCheck.verified,
+        isolatedCore: publicIsolatedCore(isolatedCore.status, { maskIp: config.maskSensitive, names: sensitiveNames() }),
+        exitCheck: publicExitCheck(exitCheck, { maskIp: config.maskSensitive })
+      });
+    } catch (error) {
+      if (!config.manualPaused) runExitLeaseCheck({ force: true }).catch(() => {});
+      broadcast("state", getPublicState());
+      return sendConfigError(res, error);
     }
   }
 
   if (url.pathname === "/api/core/kernel/install" && req.method === "POST") {
     try {
-      const wasOffline = !isolatedCore.status.online;
       let lastProgressAt = 0;
       const onProgress = (pctOrObj) => {
         const pct = typeof pctOrObj === "number"
@@ -2419,11 +2609,17 @@ const uiServer = http.createServer(async (req, res) => {
 
       let started = false;
       let startError = null;
-      if (config.useIsolatedCore && wasOffline) {
+      if (!isolatedCore.status.online) {
         try {
-          await isolatedCore.start();
-          started = true;
-          await runExitLeaseCheck({ force: true });
+          started = await queueConfigChange(async () => {
+            if (!config.useIsolatedCore || !config.residentialNodeName ||
+                isConfigBlocked(configStore.status) || isolatedCore.status.online) return false;
+            const status = await withRoutingChange(() => isolatedCore.start());
+            if (!status.online) throw new Error(status.error || "独立核心未就绪");
+            runtimeConfigError = null;
+            return true;
+          });
+          if (started) await runExitLeaseCheck({ force: true });
         } catch (startErr) {
           startError = startErr.message;
         }
@@ -2445,7 +2641,7 @@ const uiServer = http.createServer(async (req, res) => {
       broadcast("state", getPublicState());
       return sendJson(res, 200, {
         ok: true,
-        kernel,
+        kernel: publicKernelStatus(kernel),
         installed,
         started,
         ...(startError ? { startError } : {})
@@ -2453,38 +2649,7 @@ const uiServer = http.createServer(async (req, res) => {
     } catch (e) {
       await refreshKernelStatus().catch(() => {});
       broadcast("state", getPublicState());
-      return sendJson(res, 500, { ok: false, error: e.message });
-    }
-  }
-
-  if (url.pathname === "/api/identity/rotate" && req.method === "POST") {
-    try {
-      const result = rotateDeviceIdentity();
-      if (!result || !result.ok) {
-        const errMsg = result?.error || "设备身份码轮换失败";
-        const isRunningConflict = /正在运行|running/i.test(errMsg);
-        return sendJson(res, isRunningConflict ? 409 : 400, {
-          ok: false,
-          error: errMsg
-        });
-      }
-      getCachedDeviceIdentity(true);
-      addEvent({
-        action: "allowed",
-        category: "system",
-        source: "identity-guard",
-        clientId: "system",
-        client: "设备身份码",
-        protocol: "Identity Rotate",
-        target: "~/.claude.json",
-        attemptedRoute: `${result.previousUserIdShort || "-"} → ${result.newUserIdShort || "-"}`,
-        actualRoute: "已轮换 userID / machineID（保留登录态）",
-        rule: "Identity:Rotated",
-        reason: `已安全轮换 ~/.claude.json 设备身份码（新 userID=${result.newUserIdShort || "-"}，machineID=${result.newMachineIdShort || "-"}；备份文件：${result.backupPath ? path.basename(result.backupPath) : "-"}）。`
-      });
-      return sendJson(res, 200, result);
-    } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendJson(res, 500, { ok: false, error: publicText(e.message) });
     }
   }
 
@@ -2523,11 +2688,27 @@ const uiServer = http.createServer(async (req, res) => {
   if (url.pathname === "/api/script-flags" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
-      const meta = await updateScriptJsFlags(body.guardFlags, body.addDomain);
+      if (!body?.guardFlags || typeof body.guardFlags !== "object" || body.confirm !== true) {
+        throw new GuardConfigError("修改 Clash Verge 的 Script.js 需要明确确认");
+      }
+      const meta = await queueConfigChange(() => updateScriptJsFlags(body.guardFlags));
       broadcast("state", getPublicState());
-      return sendJson(res, 200, { ok: true, clashMeta: meta });
+      return sendJson(res, 200, { ok: true, clashMeta: publicClashMeta(meta) });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message });
+      return sendJson(res, 400, { ok: false, error: publicText(e.message) });
+    }
+  }
+
+  if (url.pathname === "/api/domains" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      await queueConfigChange(() => changeGuardSettings({
+        chainDomains: changeDomain(config.chainDomains, body)
+      }));
+      broadcast("state", getPublicState());
+      return sendJson(res, 200, { ok: true, state: getPublicState() });
+    } catch (error) {
+      return sendConfigError(res, error);
     }
   }
 
@@ -2537,7 +2718,7 @@ const uiServer = http.createServer(async (req, res) => {
     stats.allowedResidential = 0;
     stats.blockedBypass = 0;
     stats.blockedWebRtc = 0;
-    fs.writeFileSync(LOGS_PATH, "[]", { mode: 0o600 });
+    writePrivateFile(LOGS_PATH, "[]");
     broadcast("state", getPublicState());
     return sendJson(res, 200, { ok: true });
   }
@@ -2561,11 +2742,12 @@ const uiServer = http.createServer(async (req, res) => {
       const diag = await runConnectivityDiagnose(proxyOpts, {
         maskIp: maskIpInText
       });
-      exitLease.lastDiagnose = diag;
+      const safeDiag = publicResult(diag, sensitiveNames());
+      exitLease.lastDiagnose = safeDiag;
       broadcast("state", getPublicState());
-      return sendJson(res, 200, diag);
+      return sendJson(res, 200, safeDiag);
     } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendJson(res, 500, { ok: false, error: publicText(e.message) });
     }
   }
 
@@ -2581,13 +2763,13 @@ const uiServer = http.createServer(async (req, res) => {
         getBrowserWebRtcPolicy,
         maskIp: maskIpInText
       });
-      exitLease.lastAudit = audit;
+      const safeAudit = publicResult(audit, sensitiveNames());
+      exitLease.lastAudit = safeAudit;
       await refreshKernelStatus().catch(() => {});
-      getCachedDeviceIdentity(true);
       broadcast("state", getPublicState());
-      return sendJson(res, 200, audit);
+      return sendJson(res, 200, safeAudit);
     } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendJson(res, 500, { ok: false, error: publicText(e.message) });
     }
   }
 
@@ -2625,9 +2807,9 @@ const uiServer = http.createServer(async (req, res) => {
         getBrowserWebRtcPolicy,
         maskIp: maskIpInText
       });
-      exitLease.lastAudit = audit;
-      const udpItem = audit.checks.find((c) => c.id === "gateway-udp");
-      const ipv6Item = audit.checks.find((c) => c.id === "core-ipv6-auth");
+      exitLease.lastAudit = publicResult(audit, sensitiveNames());
+      const udpItem = exitLease.lastAudit.checks.find((c) => c.id === "gateway-udp");
+      const ipv6Item = exitLease.lastAudit.checks.find((c) => c.id === "core-ipv6-auth");
       broadcast("state", getPublicState());
       return sendJson(res, 200, {
         ok: udpItem?.status === "pass" && ipv6Item?.status !== "fail",
@@ -2635,23 +2817,23 @@ const uiServer = http.createServer(async (req, res) => {
         detail: `${udpItem?.detail || ""}；${ipv6Item?.detail || ""}`
       });
     } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendJson(res, 500, { ok: false, error: publicText(e.message) });
     }
   }
 
   if (url.pathname === "/api/browser-webrtc" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
-      const browser = body.browser === "chrome" ? "com.google.Chrome" : "com.microsoft.Edge";
-      if (body.disableNonProxiedUdp) {
-        await execFileAsync("defaults", ["write", browser, "WebRtcIPHandling", "-string", "disable_non_proxied_udp"]);
-      } else {
-        await execFileAsync("defaults", ["delete", browser, "WebRtcIPHandling"]).catch(() => {});
+      const key = body?.browser === "chrome" || body?.browser === "edge" ? body.browser : "";
+      if (!key) throw new HostSettingsError("请明确选择 Edge 或 Chrome", "invalid_request");
+      if (typeof body.disableNonProxiedUdp !== "boolean") {
+        throw new HostSettingsError("请明确选择启用防泄露或恢复", "invalid_request");
       }
-      const policy = await getBrowserWebRtcPolicy();
-      return sendJson(res, 200, { ok: true, browserPolicy: policy });
+      if (body.confirm !== true) throw new HostSettingsError("修改浏览器设置需要明确确认", "confirm_required");
+      await queueConfigChange(() => changeBrowserWebRtc(key, body.disableNonProxiedUdp));
+      return sendJson(res, 200, { ok: true, browserPolicy: await getBrowserWebRtcPolicy(), browserManaged: readBrowserManaged() });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message });
+      return sendHostError(res, e);
     }
   }
 
@@ -2663,22 +2845,19 @@ const uiServer = http.createServer(async (req, res) => {
         return sendJson(res, 409, { ok: false, error: `守卫闸门未开放（${gate.reason}），已阻止启动隔离浏览器以防泄露。` });
       }
       const prefer = body.browser === "chrome" ? "chrome" : "edge";
-      const candidates = prefer === "chrome"
-        ? [
-            { name: "Google Chrome", bin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
-            { name: "Microsoft Edge", bin: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" }
-          ]
-        : [
-            { name: "Microsoft Edge", bin: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
-            { name: "Google Chrome", bin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }
-          ];
-      const chosen = candidates.find((c) => fs.existsSync(c.bin));
+      const browserBin = (name) => {
+        const app = findApp(name);
+        return app ? { name, bin: path.join(app, "Contents/MacOS", name) } : null;
+      };
+      const candidates = (prefer === "chrome" ? ["Google Chrome", "Microsoft Edge"] : ["Microsoft Edge", "Google Chrome"])
+        .map(browserBin);
+      const chosen = candidates.find((c) => c && fs.existsSync(c.bin));
       if (!chosen) {
         return sendJson(res, 404, { ok: false, error: "未检测到 Microsoft Edge 或 Google Chrome" });
       }
 
       fs.mkdirSync(ISOLATED_BROWSER_PROFILE_DIR, { recursive: true, mode: 0o700 });
-      // Ensure isolated profile sends pure en-US Accept-Language / navigator.languages (macOS ignores --lang alone)
+      // Keep the profile language in line with the system language (macOS ignores --lang alone)
       try {
         const defaultDir = path.join(ISOLATED_BROWSER_PROFILE_DIR, "Default");
         fs.mkdirSync(defaultDir, { recursive: true, mode: 0o700 });
@@ -2689,8 +2868,8 @@ const uiServer = http.createServer(async (req, res) => {
         }
         prefs.intl = {
           ...(prefs.intl || {}),
-          accept_languages: "en-US,en",
-          selected_languages: "en-US,en"
+          accept_languages: LANGUAGES.accept,
+          selected_languages: LANGUAGES.accept
         };
         prefs.profile = {
           ...(prefs.profile || {}),
@@ -2712,8 +2891,8 @@ const uiServer = http.createServer(async (req, res) => {
           "--proxy-bypass-list=127.0.0.1;localhost",
           "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
           "--disable-quic",
-          "--lang=en-US",
-          "--accept-lang=en-US,en",
+          `--lang=${LANGUAGES.tag}`,
+          `--accept-lang=${LANGUAGES.accept}`,
           "--no-first-run",
           startUrl
         ],
@@ -2723,8 +2902,8 @@ const uiServer = http.createServer(async (req, res) => {
           env: {
             ...process.env,
             TZ: exitTz,
-            LANG: "en_US.UTF-8",
-            LC_ALL: "en_US.UTF-8"
+            LANG: LOCALE,
+            LC_ALL: LOCALE
           }
         }
       );
@@ -2738,13 +2917,13 @@ const uiServer = http.createServer(async (req, res) => {
         client: `${chosen.name} (隔离)`,
         protocol: "Isolated Profile",
         target: startUrl,
-        attemptedRoute: `127.0.0.1:${GUARD_PROXY_PORT} (en-US / TZ=${exitTz})`,
+        attemptedRoute: `127.0.0.1:${GUARD_PROXY_PORT} (${LANGUAGES.tag} / TZ=${exitTz})`,
         actualRoute: getUpstreamRouteLabel(),
         rule: "Launcher:Isolated-Browser",
-        reason: `已以独立 Profile 启动 ${chosen.name}（强绑 127.0.0.1:${GUARD_PROXY_PORT}、禁用 QUIC/非代理 UDP、语言 en-US、时区 ${exitTz}）。`
+        reason: `已以独立 Profile 启动 ${chosen.name}（强绑 127.0.0.1:${GUARD_PROXY_PORT}、禁用 QUIC/非代理 UDP、语言 ${LANGUAGES.tag}、时区 ${exitTz}）。`
       });
 
-      return sendJson(res, 200, { ok: true, browser: chosen.name, timezone: exitTz, profileDir: ISOLATED_BROWSER_PROFILE_DIR });
+      return sendJson(res, 200, { ok: true, browser: chosen.name, timezone: exitTz, language: LANGUAGES.tag, profileDir: ISOLATED_BROWSER_PROFILE_DIR });
     } catch (e) {
       return sendJson(res, 500, { ok: false, error: e.message });
     }
@@ -2753,8 +2932,17 @@ const uiServer = http.createServer(async (req, res) => {
   if (url.pathname === "/api/launch-claude-code" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
+      const loginOnly = body.loginOnly === true;
+      let loginLine = "";
+      if (loginOnly) {
+        try {
+          loginLine = loginConfigLine(body.configDir ?? null);
+        } catch (error) {
+          return sendJson(res, 400, { ok: false, error: error.message });
+        }
+      }
       const gate = getGateEvaluation();
-      if (config.strictMode && !gate.open) {
+      if ((loginOnly || config.strictMode || configBlock() || !config.residentialNodeName) && !gate.open) {
         return sendJson(res, 409, {
           ok: false,
           error: `守卫闸门未开放（${gate.reason}），已阻止启动 Claude Code 以防泄露。`
@@ -2779,14 +2967,13 @@ const uiServer = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: `工作目录不存在：${workDir}` });
       }
 
-      if (body.workDir) {
-        config.claudeWorkDir = workDir;
-        saveConfig(config);
+      if (body.workDir && !loginOnly) {
+        await queueConfigChange(() => persistGuardSettings({ claudeWorkDir: workDir }));
       }
 
       const exitTz = getSafeExitTimezone();
       const banner = `[ClaudeGuard v${APP_VERSION}] 已挂载 127.0.0.1:${GUARD_PROXY_PORT} 独立链式家宽守卫${config.hardenCliEnv ? ` · 环境已加固 (TZ=${exitTz})` : ""}${config.disableNonEssentialTraffic ? " · 遥测已禁" : ""}`;
-      const scriptPath = writeCliLauncherScript({ workDir, claudeBin, banner, exitTz });
+      const scriptPath = writeCliLauncherScript({ workDir, claudeBin, banner, exitTz, loginOnly, loginLine });
       const runScriptCmd = `/bin/sh ${shellSingleQuote(scriptPath)}`;
       const cdPrefix = !/[\r\n]/.test(workDir) ? `cd ${shellSingleQuote(workDir)} && ` : "";
       const candidateCmd = `${cdPrefix}${runScriptCmd}`;
@@ -2814,11 +3001,11 @@ const uiServer = http.createServer(async (req, res) => {
         clientId: "claude-code",
         client: "Claude Code CLI",
         protocol: "macOS Terminal",
-        target: workDir,
+        target: "本机终端会话",
         attemptedRoute: `127.0.0.1:${GUARD_PROXY_PORT} → 独立核心`,
         actualRoute: getUpstreamRouteLabel(),
         rule: "Launcher:ClaudeCode-CLI",
-        reason: `已通过守卫网关 127.0.0.1:${GUARD_PROXY_PORT}（含包管理器代理${config.hardenCliEnv ? `、凭据/云变量清理与 TZ=${exitTz} 对齐` : ""}${config.disableNonEssentialTraffic ? "、禁用非必要遥测" : ""}）在终端启动 Claude Code CLI（目录：${workDir}）。`
+        reason: `已通过守卫网关 127.0.0.1:${GUARD_PROXY_PORT}（含包管理器代理${config.hardenCliEnv ? `、凭据/云变量清理与 TZ=${exitTz} 对齐` : ""}${config.disableNonEssentialTraffic ? "、禁用非必要遥测" : ""}）在终端启动 Claude Code CLI。`
       });
 
       return sendJson(res, 200, { ok: true, workDir, claudeBin, timezone: exitTz });
@@ -2849,11 +3036,11 @@ const uiServer = http.createServer(async (req, res) => {
         clientId: "claude-helm",
         client: body.client,
         protocol: "stream-json",
-        target: body.workDir,
+        target: "本机终端会话",
         attemptedRoute: `127.0.0.1:${GUARD_PROXY_PORT} → 独立核心`,
         actualRoute: getUpstreamRouteLabel(),
         rule: "Launcher:ClaudeHelm",
-        reason: `已通过守卫网关 127.0.0.1:${GUARD_PROXY_PORT} 为 Claude Helm 启动 CLI 会话（目录：${body.workDir}${body.resume ? `，恢复会话 ${body.resume}` : ""}）。`
+        reason: `已通过守卫网关 127.0.0.1:${GUARD_PROXY_PORT} 为 Claude Helm 启动 CLI 会话。`
       });
       return sendJson(res, 200, buildCliEnvPayload());
     } catch (e) {
@@ -2869,8 +3056,9 @@ const uiServer = http.createServer(async (req, res) => {
         error: `守卫闸门未开放（${gate.reason}），已阻止启动 Claude Desktop 以防泄露。`
       });
     }
-    if (!fs.existsSync("/Applications/Claude.app")) {
-      return sendJson(res, 404, { ok: false, error: "未检测到 /Applications/Claude.app，请先安装 Claude Desktop" });
+    const claudeApp = findApp("Claude");
+    if (!claudeApp) {
+      return sendJson(res, 404, { ok: false, error: "未检测到 Claude.app，请先安装 Claude Desktop（可用 CLAUDE_GUARD_APPS_DIR 指定位置）" });
     }
     try {
       const running = await execFileAsync("pgrep", ["-x", "Claude"]).then(() => true).catch(() => false);
@@ -2887,17 +3075,17 @@ const uiServer = http.createServer(async (req, res) => {
         "open",
         [
           "-na",
-          "/Applications/Claude.app",
+          claudeApp,
           "--args",
           `--proxy-server=http://127.0.0.1:${GUARD_PROXY_PORT}`,
           "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
           "--disable-quic",
-          "--lang=en-US"
+          `--lang=${LANGUAGES.tag}`
         ],
         {
           detached: true,
           stdio: "ignore",
-          env: { ...process.env, TZ: exitTz, LANG: "en_US.UTF-8" }
+          env: { ...process.env, TZ: exitTz, LANG: LOCALE }
         }
       );
       child.unref();
@@ -2908,7 +3096,7 @@ const uiServer = http.createServer(async (req, res) => {
         clientId: "claude-desktop",
         client: "Claude Desktop",
         protocol: "macOS App",
-        target: "/Applications/Claude.app",
+        target: claudeApp,
         attemptedRoute: `127.0.0.1:${GUARD_PROXY_PORT} (禁用 UDP/QUIC)`,
         actualRoute: getUpstreamRouteLabel(),
         rule: "Launcher:ClaudeDesktop",
@@ -2922,33 +3110,12 @@ const uiServer = http.createServer(async (req, res) => {
 
   if (url.pathname === "/api/install-zsh-alias" && req.method === "POST") {
     try {
-      const zshrc = path.join(os.homedir(), ".zshrc");
-      const markerStart = "# >>> ClaudeGuard alias >>>";
-      const markerEnd = "# <<< ClaudeGuard alias <<<";
-      const exitTz = getSafeExitTimezone();
-      const hardenedBody = buildHardenedCliShellPrefix(exitTz, { multiline: true });
-      const block = [
-        markerStart,
-        "unalias claudeg 2>/dev/null || true",
-        "claudeg() {",
-        "  (",
-        hardenedBody,
-        '    command claude "$@"',
-        "  )",
-        "}",
-        markerEnd
-      ].join("\n") + "\n";
-      let content = fs.existsSync(zshrc) ? fs.readFileSync(zshrc, "utf8") : "";
-      const re = new RegExp(`${markerStart}[\\s\\S]*?${markerEnd}\\n?`, "g");
-      if (re.test(content)) {
-        content = content.replace(re, () => block);
-      } else {
-        content = content + (content.endsWith("\n") || !content ? "" : "\n") + block;
-      }
-      fs.writeFileSync(zshrc, content);
-      return sendJson(res, 200, { ok: true, path: zshrc, command: buildCliLaunchCommand(exitTz) });
+      const body = await readJsonBody(req);
+      if (body?.confirm !== true) throw new HostSettingsError("修改 ~/.zshrc 需要明确确认", "confirm_required");
+      const result = await queueConfigChange(async () => changeShellAlias(body.remove === true));
+      return sendJson(res, 200, { ok: true, ...result });
     } catch (e) {
-      return sendJson(res, 500, { ok: false, error: e.message });
+      return sendHostError(res, e);
     }
   }
 
@@ -3018,9 +3185,9 @@ uiServer.listen(UI_PORT, "127.0.0.1", () => {
 
 async function bootstrap() {
   await refreshKernelStatus().catch(() => {});
-  if (config.useIsolatedCore) {
+  if (config.useIsolatedCore && config.residentialNodeName && !isConfigBlocked(configStore.status)) {
     try {
-      const status = await isolatedCore.start();
+      const status = await withRoutingChange(() => isolatedCore.start());
       if (status.online) {
         console.log(
           `[ClaudeGuard v${APP_VERSION}] Isolated Mihomo started (iface=${status.physicalInterface || "auto"}, port=${ISOLATED_CORE_PORT}, relays=${status.relayCount})`
@@ -3037,7 +3204,9 @@ async function bootstrap() {
   await runExitLeaseCheck({ force: true });
 }
 
-bootstrap();
+queueConfigChange(bootstrap).catch((error) => {
+  console.error(`[ClaudeGuard v${APP_VERSION}] 初始化失败：${error.message}`);
+});
 
 // Watchdog loop (1.2s)
 setInterval(() => {
@@ -3053,10 +3222,13 @@ setInterval(() => {
 
 // Physical NIC change watcher (15s)
 setInterval(() => {
-  if (config.useIsolatedCore) {
-    isolatedCore.checkPhysicalInterfaceChange().then((changed) => {
+  if (config.useIsolatedCore && config.residentialNodeName && !configBlock()) {
+    queueConfigChange(() => {
+      if (!config.useIsolatedCore || !config.residentialNodeName || configBlock()) return false;
+      return isolatedCore.checkPhysicalInterfaceChange((restart) => withRoutingChange(restart));
+    }).then((changed) => {
       if (changed) runExitLeaseCheck({ force: true }).catch(() => {});
-    });
+    }).catch(() => {});
   }
 }, 15_000);
 

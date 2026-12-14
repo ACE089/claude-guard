@@ -2,6 +2,13 @@ const NOTICE_PATTERN = /剩余流量|套餐到期|到期时间|距离下次重�
 const IGNORED_PROXY_TYPE_RE = /^(direct|reject|reject-drop|pass|compatible)$/i;
 
 export const SELECT_EXIT_REASON = "请先在配置页选择出口节点";
+export const SNAPSHOT_ONLY_SOURCES = ["yaml", "manual", "local"];
+
+export class SetupError extends Error {}
+
+export function isSnapshotOnlySource(appId) {
+  return SNAPSHOT_ONLY_SOURCES.includes(appId);
+}
 
 export function normalizeProxyPort(port) {
   const value = typeof port === "string" && /^\d+$/.test(port.trim()) ? Number(port) : port;
@@ -22,15 +29,38 @@ export function isUsableProxyNode(rawNode) {
   return Boolean(name && type) && !NOTICE_PATTERN.test(name) && !IGNORED_PROXY_TYPE_RE.test(type);
 }
 
-export function getSnapshotExitName(snapshot, selectedName = "") {
+export function getSnapshotExitName(snapshot, selectedName = "", singleProxy = false) {
+  if (Boolean(snapshot?.singleProxy) !== singleProxy) return "";
   const node = snapshot?.residentialNode;
   if (!isUsableProxyNode(node) || !Array.isArray(snapshot.relayNodes)) return "";
   const name = String(node.name).trim();
   if (selectedName && selectedName !== name) return "";
+  if (singleProxy) {
+    return selectedName && !node["dialer-proxy"] && snapshot.relayNodes.length === 0 ? name : "";
+  }
   const hasRelay = snapshot.relayNodes.some((relay) =>
     isUsableProxyNode(relay) && String(relay.name).trim() !== name && !relay["dialer-proxy"]
   );
   return hasRelay ? name : "";
+}
+
+export function snapshotSourceMatches(snapshot, selectedApp) {
+  if (!snapshot) return false;
+  const source = snapshot.sourceApp || "clash-verge"; // snapshots from before multi-source support
+  if (selectedApp === "auto") return !isSnapshotOnlySource(source);
+  return source === selectedApp;
+}
+
+export function routeHealth(proxies, selectedExitName, chainGroupName, relayGroupName, singleProxy) {
+  const relayRequired = !singleProxy;
+  const relayNow = relayRequired ? proxies[relayGroupName]?.now || "" : "";
+  const relayValid = !relayRequired ||
+    (Boolean(relayNow) && !/^(DIRECT|REJECT|REJECT-DROP)$/i.test(relayNow));
+  const exitKnown = Boolean(selectedExitName) && Object.hasOwn(proxies, selectedExitName);
+  const dialer = exitKnown ? proxies[selectedExitName]?.["dialer-proxy"] : undefined;
+  const chainValid = exitKnown && proxies[chainGroupName]?.now === selectedExitName &&
+    (relayRequired ? dialer === relayGroupName : !dialer);
+  return { chainValid, relayValid, relayNow, relayRequired };
 }
 
 export function getSelectedExitName(configuredName, snapshot) {

@@ -1,5 +1,33 @@
 import Cocoa
+import Darwin
 import WebKit
+
+struct GuardPorts {
+    let ui: UInt16
+    let proxy: UInt16
+    let core: UInt16
+
+    static let defaults = GuardPorts(ui: 17900, proxy: 17899, core: 17898)
+
+    // Mirrors engine/runtime-paths.mjs resolvePorts(): decimal 1...65535, all distinct.
+    static func parse(_ env: [String: String]) -> (ports: GuardPorts?, error: String?) {
+        func read(_ name: String, _ fallback: UInt16) -> (UInt16?, String?) {
+            guard let raw = env[name] else { return (fallback, nil) }
+            guard !raw.isEmpty, raw.allSatisfy({ $0.isASCII && $0.isNumber }), raw.count <= 5,
+                  let value = UInt16(raw), value >= 1 else {
+                return (nil, "\(name) 必须是 1 到 65535 之间的十进制端口")
+            }
+            return (value, nil)
+        }
+        let ui = read("CLAUDE_GUARD_UI_PORT", defaults.ui)
+        let proxy = read("CLAUDE_GUARD_PROXY_PORT", defaults.proxy)
+        let core = read("CLAUDE_GUARD_CORE_PORT", defaults.core)
+        if let error = ui.1 ?? proxy.1 ?? core.1 { return (nil, error) }
+        guard let u = ui.0, let p = proxy.0, let c = core.0 else { return (nil, "端口配置无效") }
+        if Set([u, p, c]).count != 3 { return (nil, "ClaudeGuard 的界面、网关和独立核心端口不能相同") }
+        return (GuardPorts(ui: u, proxy: p, core: c), nil)
+    }
+}
 
 class GuardWebView: WKWebView {
     override var mouseDownCanMoveWindow: Bool {
@@ -17,17 +45,33 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusTimer: Timer?
     var isPaused = false
 
-    let uiURL = URL(string: "http://127.0.0.1:17900/")!
-    let healthURL = URL(string: "http://127.0.0.1:17900/health")!
-    let apiBase = "http://127.0.0.1:17900"
+    var guardPorts = GuardPorts.defaults
+    var apiBase: String { "http://127.0.0.1:\(guardPorts.ui)" }
+    var uiURL: URL { URL(string: apiBase + "/")! }
+    var healthURL: URL { URL(string: apiBase + "/health")! }
     let tokenPath = NSHomeDirectory() + "/Library/Application Support/ClaudeGuard/session.token"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
         setupStatusBar()
-        startEngineIfNeeded()
+        let parsed = GuardPorts.parse(ProcessInfo.processInfo.environment)
+        guard let ports = parsed.ports else {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "ClaudeGuard 端口配置无效"
+            alert.informativeText = parsed.error ?? "请检查 CLAUDE_GUARD_*_PORT 环境变量。"
+            alert.addButton(withTitle: "退出")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        guardPorts = ports
+        let started = startEngineIfNeeded()
         setupWindow()
-        waitForEngineAndLoad(retries: 60)
+        if started {
+            waitForEngineAndLoad(retries: 60)
+        }
         startStatusPolling()
     }
 
@@ -236,51 +280,125 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func findNodeBinary() -> String? {
-        let candidates = [
-            "/opt/homebrew/bin/node",
-            "/usr/local/bin/node",
-            "/usr/bin/node"
-        ]
-        for path in candidates {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return path
-            }
+        let env = ProcessInfo.processInfo.environment
+        func executable(_ path: String) -> Bool {
+            path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path)
+        }
+        if let explicit = env["CLAUDE_GUARD_NODE_BIN"], !explicit.isEmpty {
+            return executable(explicit) ? explicit : nil
+        }
+        let inherited = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+        let defaults = [NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+        for dir in inherited + defaults {
+            let path = dir + "/node"
+            if executable(path) { return path }
         }
         return nil
     }
 
-    func startEngineIfNeeded() {
-        guard let resourceURL = Bundle.main.resourceURL else { return }
-        let engineScript = resourceURL.appendingPathComponent("engine/guard-engine.mjs").path
-        guard FileManager.default.fileExists(atPath: engineScript),
-              let nodePath = findNodeBinary() else {
-            return
+    func isHealthyGuard(_ data: Data?, _ resp: URLResponse?) -> Bool {
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["ok"] as? Bool) == true,
+              let version = obj["version"] as? String, !version.isEmpty else {
+            return false
         }
+        return true
+    }
 
+    func healthyGuardRunning() -> Bool {
         let sem = DispatchSemaphore(value: 0)
-        var alreadyUp = false
+        var healthy = false
         var req = URLRequest(url: healthURL)
         req.timeoutInterval = 0.4
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                alreadyUp = true
-            }
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            healthy = self?.isHealthyGuard(data, resp) ?? false
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 0.6)
-        if alreadyUp { return }
+        return healthy
+    }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: nodePath)
-        proc.arguments = [engineScript]
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        proc.environment = env
-        do {
-            try proc.run()
-            self.engineProcess = proc
-        } catch {
-            NSLog("Failed to start ClaudeGuard engine: \(error)")
+    func isLocalPortInUse(_ port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0 { return false }
+        defer { close(fd) }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let result = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result != 0
+    }
+
+    // Returns true when the user chose to retry; quits the app otherwise.
+    func askRetry(title: String, message: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "重试")
+        alert.addButton(withTitle: "退出")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            return true
+        }
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func startEngineIfNeeded() -> Bool {
+        while true {
+            if healthyGuardRunning() { return true }
+
+            guard let resourceURL = Bundle.main.resourceURL else {
+                if askRetry(title: "无法定位应用资源", message: "请重新安装 ClaudeGuard 后再打开。") { continue }
+                return false
+            }
+            let engineScript = resourceURL.appendingPathComponent("engine/guard-engine.mjs").path
+            guard FileManager.default.fileExists(atPath: engineScript) else {
+                if askRetry(title: "找不到 ClaudeGuard 引擎", message: "应用包缺少 engine/guard-engine.mjs，请重新安装 ClaudeGuard。") { continue }
+                return false
+            }
+            guard let nodePath = findNodeBinary() else {
+                let explicit = ProcessInfo.processInfo.environment["CLAUDE_GUARD_NODE_BIN"] ?? ""
+                let detail = explicit.isEmpty
+                    ? "ClaudeGuard 需要 Node.js。请安装后点击重试，或用 CLAUDE_GUARD_NODE_BIN 指定 node 的绝对路径（已检查 PATH、~/.local/bin、/opt/homebrew/bin、/usr/local/bin 和 /usr/bin）。"
+                    : "CLAUDE_GUARD_NODE_BIN 指定的路径不是可执行的绝对路径：\(explicit)"
+                if askRetry(title: "未找到 Node.js", message: detail) { continue }
+                return false
+            }
+            let busyPorts = [guardPorts.core, guardPorts.proxy, guardPorts.ui].filter { isLocalPortInUse($0) }
+            if !busyPorts.isEmpty {
+                let list = busyPorts.map(String.init).joined(separator: "、")
+                if askRetry(title: "本机端口被占用", message: "端口 \(list) 已被其他程序占用，ClaudeGuard 无法启动。请关闭占用这些端口的程序后重试。") { continue }
+                return false
+            }
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: nodePath)
+            proc.arguments = [engineScript]
+            var env = ProcessInfo.processInfo.environment
+            let defaultPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = [env["PATH"], defaultPath].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ":")
+            proc.environment = env
+            do {
+                try proc.run()
+                self.engineProcess = proc
+                return true
+            } catch {
+                NSLog("Failed to start ClaudeGuard engine: \(error)")
+                if askRetry(title: "引擎启动失败", message: "无法启动 Node.js 引擎：\(error.localizedDescription)") { continue }
+                return false
+            }
         }
     }
 
@@ -312,23 +430,39 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func waitForEngineAndLoad(retries: Int) {
         var req = URLRequest(url: healthURL)
         req.timeoutInterval = 0.5
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
             guard let self = self else { return }
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+            if self.isHealthyGuard(data, resp) {
                 DispatchQueue.main.async {
                     self.webView.load(URLRequest(url: self.uiURL))
                     self.refreshMenuBarState()
                 }
-            } else if retries > 0 {
+                return
+            }
+            let exited = self.engineProcess.map { !$0.isRunning } ?? false
+            if retries > 0 && !exited {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
                     self.waitForEngineAndLoad(retries: retries - 1)
                 }
-            } else {
-                DispatchQueue.main.async {
-                    self.webView.loadHTMLString("<html><body style='font-family:-apple-system;padding:40px;'><h3>ClaudeGuard 引擎启动失败</h3><p>请确认已安装 Node.js (/opt/homebrew/bin/node) 且端口 17898/17899/17900 未被占用。</p></body></html>", baseURL: nil)
-                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.handleEngineNotReady(exitStatus: exited ? self.engineProcess?.terminationStatus : nil)
             }
         }.resume()
+    }
+
+    func handleEngineNotReady(exitStatus: Int32?) {
+        let title = "ClaudeGuard 引擎未能启动"
+        let portsText = "\(guardPorts.core)/\(guardPorts.proxy)/\(guardPorts.ui)"
+        let message = exitStatus.map { "引擎进程已退出（状态码 \($0)）。请确认 Node.js 可用、本机端口 \(portsText) 未被占用后重试。" }
+            ?? "引擎在预期时间内没有就绪。请确认 Node.js 可用、本机端口 \(portsText) 未被占用后重试。"
+        webView.loadHTMLString("<html><body style='font-family:-apple-system;padding:40px;'><h3>\(title)</h3><p>请按提示重试，或退出后重新打开。</p></body></html>", baseURL: nil)
+        guard askRetry(title: title, message: message) else { return }
+        if engineProcess?.isRunning != true {
+            guard startEngineIfNeeded() else { return }
+        }
+        waitForEngineAndLoad(retries: 60)
     }
 }
 

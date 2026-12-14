@@ -6,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import zlib from "node:zlib";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 
 export const PINNED_VERSION = "v1.19.33";
@@ -38,9 +39,45 @@ export function getBundledKernelPath(stateDir) {
   return path.join(stateDir, "kernel", "mihomo");
 }
 
-function getAssetName() {
-  const arch = process.arch === "arm64" ? "arm64" : "amd64";
-  return `mihomo-darwin-${arch}-${PINNED_VERSION}.gz`;
+// SHA-256 digests of the compressed GitHub release assets for PINNED_VERSION
+// (MetaCubeX/mihomo release metadata for v1.19.33).
+const KERNEL_SHA256 = {
+  "mihomo-darwin-arm64-v1.19.33.gz": "060b64b0f2c9a310831db0fe4adb2878de67bfa606c311813c1f13966aa504b6",
+  "mihomo-darwin-amd64-v1.19.33.gz": "551ae54ef8d77a5e21f7a8185a59b441fb13a0fb0514fcdef5ca2816f6f50015"
+};
+
+export function getAssetName(platform = process.platform, arch = process.arch) {
+  if (platform !== "darwin" || (arch !== "arm64" && arch !== "x64")) {
+    throw new Error(`不支持的平台或架构（${platform}/${arch}），无法安装内置内核`);
+  }
+  return `mihomo-darwin-${arch === "arm64" ? "arm64" : "amd64"}-${PINNED_VERSION}.gz`;
+}
+
+export function verifyKernelArchive(bytes, asset, digests = KERNEL_SHA256) {
+  if (!Object.hasOwn(digests, asset)) throw new Error(`没有 ${asset} 的受信校验值`);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== digests[asset]) throw new Error("内核压缩包校验失败，已拒绝安装");
+  return true;
+}
+
+export async function installKernelCandidate(destPath, binBuf, probe = probeBinaryVersion) {
+  const part = `${destPath}.${randomUUID()}.part`;
+  let written = false;
+  try {
+    await fsp.writeFile(part, binBuf, { mode: 0o700, flag: "wx" });
+    written = true;
+    const probed = await probe(part);
+    if (!probed?.ok) throw new Error(`内核校验失败：${probed?.error || "无法执行"}`);
+    if (!String(probed.version || "").split(/\s+/).includes(PINNED_VERSION)) {
+      throw new Error(`内核版本与固定版本 ${PINNED_VERSION} 不一致，已拒绝安装`);
+    }
+    await fsp.chmod(part, 0o755);
+    await fsp.rename(part, destPath);
+    return probed;
+  } catch (error) {
+    if (written) await fsp.rm(part, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 function getDownloadUrl() {
@@ -56,7 +93,7 @@ function getDownloadUrl() {
  */
 export function findBestMihomoBinary(stateDir) {
   const candidates = [
-    { path: process.env.CLAUDE_GUARD_MIHOMO_BIN, source: "env" },
+    { path: path.isAbsolute(process.env.CLAUDE_GUARD_MIHOMO_BIN || "") ? process.env.CLAUDE_GUARD_MIHOMO_BIN : null, source: "env" },
     { path: getBundledKernelPath(stateDir), source: "bundled" },
     { path: "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo", source: "clash-verge" },
     { path: "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo-alpha", source: "clash-verge-alpha" },
@@ -331,9 +368,9 @@ export async function installPinnedKernel(stateDir, onProgress) {
 
     const kernelDir = path.join(stateDir, "kernel");
     const destPath = path.join(kernelDir, "mihomo");
-    const partPath = `${destPath}.part`;
 
     try {
+      const asset = getAssetName();
       await fsp.mkdir(kernelDir, { recursive: true, mode: 0o700 });
       const url = getDownloadUrl();
       const sysProxy = detectSystemHttpProxy();
@@ -354,6 +391,7 @@ export async function installPinnedKernel(stateDir, onProgress) {
         gzBuf = await downloadBuffer(url, { proxy: null, onProgress });
       }
 
+      verifyKernelArchive(gzBuf, asset);
       let binBuf;
       try {
         binBuf = zlib.gunzipSync(gzBuf);
@@ -365,16 +403,7 @@ export async function installPinnedKernel(stateDir, onProgress) {
         throw new Error(`下载到的内核体积异常（${binBuf.length} 字节），疑似错误页或截断`);
       }
 
-      await fsp.writeFile(partPath, binBuf, { mode: 0o755 });
-      await fsp.chmod(partPath, 0o755);
-      await fsp.rename(partPath, destPath);
-      await fsp.chmod(destPath, 0o755);
-
-      const probed = await probeBinaryVersion(destPath);
-      if (!probed.ok) {
-        await fsp.rm(destPath, { force: true }).catch(() => {});
-        throw new Error(`内核安装完成但校验失败：${probed.error || "无法执行"}`);
-      }
+      const probed = await installKernelCandidate(destPath, binBuf);
 
       installState.progressPct = 100;
       onProgress?.({ receivedBytes: binBuf.length, totalBytes: binBuf.length, progressPct: 100 });
@@ -385,7 +414,6 @@ export async function installPinnedKernel(stateDir, onProgress) {
       };
     } catch (err) {
       installState.error = err.message;
-      await fsp.rm(partPath, { force: true }).catch(() => {});
       throw err;
     } finally {
       installState.downloading = false;

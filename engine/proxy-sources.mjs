@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 
 import {
-  findSelectedExitNode, getSelectedExitName, isUsableProxyNode, SELECT_EXIT_REASON
+  findSelectedExitNode, getSelectedExitName, isUsableProxyNode, normalizeProxyPort, SELECT_EXIT_REASON,
+  SetupError, SNAPSHOT_ONLY_SOURCES
 } from "./proxy-selection.mjs";
 
 const FORCE_STRING_KEYS = new Set([
@@ -667,7 +668,7 @@ function readProxiesFromFile(filePath, scriptJsPath = null) {
   }
 }
 
-function buildProxyAppDefs() {
+export function buildProxyAppDefs() {
   const appSupport = getAppSupportDir();
   return [
     {
@@ -781,11 +782,72 @@ function toSafeNodeSummary(rawNode) {
   };
 }
 
-function resolveAppSource(def) {
+const SETUP_SOURCE_LABELS = { yaml: "本地 YAML", manual: "手动代理", local: "本机代理服务" };
+const SETUP_HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3})$/i;
+
+function parseSetupYaml(input) {
+  if (typeof input !== "string" || !input.trim()) throw new SetupError("YAML 文件为空");
+  const text = input.replace(/^\uFEFF/, "");
+  const parsed = parseClashYaml(text);
+  const usable = parsed.proxies.filter(isUsableProxyNode);
+  if (usable.length) return usable;
+  if (/^proxies:/m.test(text)) {
+    if (parsed.proxies.length) throw new SetupError("YAML 中没有可用的代理节点");
+    if (/^proxy-providers:/m.test(text)) {
+      throw new SetupError("YAML 的 proxies 为空，节点仅通过 proxy-providers 提供，请导出包含节点的完整配置");
+    }
+    throw new SetupError("YAML 的 proxies 为空");
+  }
+  if (/^proxy-providers:/m.test(text)) {
+    throw new SetupError("YAML 仅包含 proxy-providers，请导出包含节点的完整配置");
+  }
+  throw new SetupError("不是有效的 Clash/Mihomo 配置：未找到 proxies");
+}
+
+function parseSetupEndpoint(source, input, reservedPorts) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new SetupError("请填写代理地址和端口");
+  const type = typeof input.type === "string" ? input.type.trim().toLowerCase() : "";
+  if (type !== "http" && type !== "socks5") throw new SetupError("代理类型必须为 HTTP 或 SOCKS5");
+  const rawServer = typeof input.server === "string" ? input.server.trim() : "";
+  if (source === "local" && rawServer && rawServer !== "127.0.0.1") {
+    throw new SetupError("本机代理服务只能使用 127.0.0.1");
+  }
+  const server = source === "local" ? "127.0.0.1" : rawServer;
+  if (!SETUP_HOST_RE.test(server)) throw new SetupError("代理地址无效");
+  const port = normalizeProxyPort(input.port);
+  if (port === null) throw new SetupError("代理端口无效");
+  if ((source === "local" || LOOPBACK_HOST_RE.test(server)) && reservedPorts.includes(port)) {
+    throw new SetupError("该端口已被 ClaudeGuard 自身占用");
+  }
+  const label = source === "local" ? "本机" : "手动";
+  return [{ name: `${label} ${type === "http" ? "HTTP" : "SOCKS5"}`, type, server, port }];
+}
+
+export function setupNodes(source, input, reservedPorts = []) {
+  let nodes;
+  if (source === "yaml") nodes = parseSetupYaml(input);
+  else if (source === "manual" || source === "local") nodes = parseSetupEndpoint(source, input, reservedPorts);
+  else throw new SetupError("不支持的导入方式");
+  const seen = new Set();
+  for (const node of nodes) {
+    const name = String(node.name).trim();
+    if (seen.has(name)) throw new SetupError(`存在重名节点「${name}」，请先在配置中改成唯一名称`);
+    seen.add(name);
+  }
+  return nodes;
+}
+
+export function previewSetupNodes(source, input, reservedPorts) {
+  return setupNodes(source, input, reservedPorts).map(toSafeNodeSummary);
+}
+
+function resolveAppSource(def, scriptJsOverride = null) {
   if (!fs.existsSync(def.dir)) return null;
+  const effectiveScriptJs = def.appId === "clash-verge" ? (scriptJsOverride || def.scriptJsPath) : def.scriptJsPath;
   const candidates = def.candidates(def.dir);
   for (const cand of candidates) {
-    const parsed = readProxiesFromFile(cand.configPath, def.scriptJsPath);
+    const parsed = readProxiesFromFile(cand.configPath, effectiveScriptJs);
     if (!parsed) continue;
     const usable = parsed.proxies.filter(isUsableProxyNode);
     if (usable.length === 0) continue;
@@ -793,7 +855,7 @@ function resolveAppSource(def) {
       def,
       configPath: cand.configPath,
       profileName: cand.profileName,
-      scriptJsPath: def.scriptJsPath,
+      scriptJsPath: effectiveScriptJs,
       proxies: parsed.proxies,
       usable,
       proxyServerNameserver: parsed.proxyServerNameserver
@@ -806,6 +868,10 @@ function resolveAppSource(def) {
  * Scans installed macOS proxy apps (Clash Verge, Sparkle, Mihomo Party, ClashX, ClashX Pro).
  * Strictly strips all secrets/credentials before returning.
  */
+export function isSupportedProxySource(appId) {
+  return appId === "auto" || SNAPSHOT_ONLY_SOURCES.includes(appId) || buildProxyAppDefs().some((definition) => definition.appId === appId);
+}
+
 export function detectProxySources() {
   const defs = buildProxyAppDefs();
   const results = [];
@@ -826,8 +892,6 @@ export function detectProxySources() {
       results.push({
         appId: def.appId,
         appName: def.appName,
-        configPath: resolved.configPath,
-        profileName: resolved.profileName,
         nodeCount: nodes.length,
         residentialCount,
         nodes
@@ -859,12 +923,15 @@ export function importNodesFromSource({
   configPath,
   scriptJsPath,
   residentialNodeName,
-  existingSnapshot = null
+  existingSnapshot = null,
+  singleProxy = false,
+  setupInput,
+  appDefs
 } = {}) {
   const wantedName = getSelectedExitName(residentialNodeName, existingSnapshot);
   if (!wantedName) throw new Error(SELECT_EXIT_REASON);
 
-  const defs = buildProxyAppDefs();
+  const defs = Array.isArray(appDefs) && appDefs.length > 0 ? appDefs : buildProxyAppDefs();
   const clashVergeDef = defs.find((d) => d.appId === "clash-verge");
   const effectiveScriptJs = scriptJsPath || clashVergeDef?.scriptJsPath || null;
 
@@ -875,7 +942,12 @@ export function importNodesFromSource({
 
   const normalizedAppId = String(appId || "auto").trim().toLowerCase() || "auto";
 
-  if (configPath && fs.existsSync(configPath)) {
+  if (SNAPSHOT_ONLY_SOURCES.includes(normalizedAppId)) {
+    if (normalizedAppId !== "yaml" && !singleProxy) throw new SetupError("手动或本机代理只能作为普通单代理使用");
+    parsed = { proxies: setupNodes(normalizedAppId, setupInput) };
+    sourceApp = normalizedAppId;
+    sourceLabel = SETUP_SOURCE_LABELS[normalizedAppId];
+  } else if (configPath && fs.existsSync(configPath)) {
     const inferred = normalizedAppId !== "auto" ? normalizedAppId : inferAppIdFromPath(configPath);
     const scriptForFile = inferred === "clash-verge" ? effectiveScriptJs : null;
     parsed = readProxiesFromFile(configPath, scriptForFile);
@@ -890,7 +962,7 @@ export function importNodesFromSource({
     if (!def) {
       throw new Error(`不支持的代理来源应用：${normalizedAppId}`);
     }
-    const resolved = resolveAppSource(def);
+    const resolved = resolveAppSource(def, scriptJsPath);
     if (!resolved) {
       throw new Error(`未找到 ${def.appName} 的有效代理节点配置（目录：${def.dir}）`);
     }
@@ -906,7 +978,7 @@ export function importNodesFromSource({
     const resolvedSources = [];
     for (const def of defs) {
       try {
-        const res = resolveAppSource(def);
+        const res = resolveAppSource(def, scriptJsPath);
         if (res) resolvedSources.push(res);
       } catch {}
     }
@@ -914,9 +986,26 @@ export function importNodesFromSource({
       throw new Error("未检测到可用的本机代理软件配置（已扫描 Clash Verge / Sparkle / Mihomo Party / ClashX）");
     }
 
-    const picked = resolvedSources.find((s) =>
-      findSelectedExitNode(s.usable, wantedName)
-    ) || resolvedSources.find((s) => s.def.appId === existingSnapshot?.sourceApp) || resolvedSources[0];
+    const pinnedApp = existingSnapshot
+      ? String(existingSnapshot.sourceApp || "clash-verge").trim().toLowerCase()
+      : "";
+    let picked = null;
+    if (pinnedApp && !SNAPSHOT_ONLY_SOURCES.includes(pinnedApp)) {
+      const pinnedDef = defs.find((d) => d.appId === pinnedApp);
+      const pinnedResolved = resolvedSources.find((s) => s.def.appId === pinnedApp);
+      if (!pinnedResolved) {
+        const label = pinnedDef?.appName || pinnedApp;
+        throw new SetupError(`原代理来源 ${label} 不可用或未找到有效配置，已保留旧快照，请重新选择代理来源`);
+      }
+      if (!findSelectedExitNode(pinnedResolved.usable, wantedName)) {
+        throw new SetupError(`原代理来源 ${pinnedResolved.def.appName} 中已不存在出口节点「${wantedName}」，已保留旧快照，请重新选择出口`);
+      }
+      picked = pinnedResolved;
+    } else {
+      picked = resolvedSources.find((s) =>
+        findSelectedExitNode(s.usable, wantedName)
+      ) || resolvedSources[0];
+    }
 
     chosenConfigPath = picked.configPath;
     sourceApp = picked.def.appId;
@@ -930,14 +1019,17 @@ export function importNodesFromSource({
   const allProxies = Array.isArray(parsed.proxies) ? parsed.proxies : [];
   const residentialNode = findSelectedExitNode(allProxies, wantedName);
   if (!residentialNode) {
-    throw new Error(`未在 ${sourceLabel} 中找到家宽出口节点「${wantedName}」`);
+    throw new SetupError(`未在 ${sourceLabel} 中找到家宽出口节点「${wantedName}」`);
+  }
+  if (singleProxy && residentialNode["dialer-proxy"]) {
+    throw new SetupError("所选节点依赖前置代理，不能作为普通单代理出口");
   }
 
   const resName = wantedName;
   const relayNodes = [];
   const seenNames = new Set([resName]);
 
-  for (const rawNode of allProxies) {
+  for (const rawNode of singleProxy ? [] : allProxies) {
     if (!isUsableProxyNode(rawNode)) continue;
     const name = String(rawNode.name || "").trim();
     if (name === resName || seenNames.has(name)) continue;
@@ -948,8 +1040,8 @@ export function importNodesFromSource({
     seenNames.add(name);
   }
 
-  if (relayNodes.length === 0) {
-    throw new Error(`${sourceLabel} 当前配置中没有可用的前置中转节点，请切换到包含可用节点的订阅后再同步`);
+  if (!singleProxy && relayNodes.length === 0) {
+    throw new SetupError(`${sourceLabel} 当前配置中没有可用的前置中转节点，请切换到包含可用节点的订阅后再同步`);
   }
 
   const cleanResidential = { ...residentialNode, name: resName };
@@ -970,6 +1062,7 @@ export function importNodesFromSource({
     importedAt: new Date().toISOString(),
     source: chosenConfigPath,
     sourceApp,
+    singleProxy: Boolean(singleProxy),
     relayCount: relayNodes.length,
     relayNodes,
     residentialNode: cleanResidential,

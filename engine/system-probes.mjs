@@ -1,7 +1,7 @@
+import { findApp } from "./runtime-paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 
 const FAKE_IP_PREFIXES = ["198.18.", "198.19.", "172.19."];
@@ -46,13 +46,6 @@ function execFileAsync(cmd, args, timeout = 5000) {
 function isExcludedInterface(name) {
   const n = String(name || "").trim().toLowerCase();
   return !n || EXCLUDED_IFACE_PREFIXES.some((prefix) => n.startsWith(prefix));
-}
-
-function shortHexId(id) {
-  if (!id || typeof id !== "string") return "";
-  const s = id.trim();
-  if (s.length <= 12) return s;
-  return `${s.slice(0, 8)}…${s.slice(-4)}`;
 }
 
 // ─────────────────────────────────────────── 1. TUN mode probe
@@ -492,11 +485,7 @@ export function probeClaudeDesktop({ force = false } = {}) {
   }
 
   const home = os.homedir();
-  const appCandidates = [
-    "/Applications/Claude.app",
-    path.join(home, "Applications", "Claude.app")
-  ];
-  const appPath = appCandidates.find((p) => fs.existsSync(p)) || null;
+  const appPath = findApp("Claude", process.env, home);
   const supportDir = path.join(home, "Library", "Application Support", "Claude");
   const exists = fs.existsSync(supportDir);
   const running = isClaudeDesktopRunning();
@@ -524,150 +513,4 @@ export function probeClaudeDesktop({ force = false } = {}) {
 
   desktopCache = { value: result, at: now };
   return result;
-}
-
-// ─────────────────────────────────────────── 5. Device identity probe & rotation
-
-function isClaudeCliRunning() {
-  const out = shSync("ps", ["-Ao", "comm="], 3000);
-  if (!out) return false;
-  return out.split("\n").some((line) => {
-    const trimmed = line.trim();
-    // Exact lowercase `claude` binary name; never matches Claude.app or ClaudeGuard
-    return /(?:^|\/)claude$/.test(trimmed);
-  });
-}
-
-function claudeJsonPath() {
-  return path.join(os.homedir(), ".claude.json");
-}
-
-/**
- * Reads default ~/.claude.json device identifiers and CLI running state. Never throws on missing/malformed files.
- */
-export function probeDeviceIdentity() {
-  const filePath = claudeJsonPath();
-  const claudeRunning = isClaudeCliRunning();
-  let exists = false;
-  let userID = null;
-  let machineID = null;
-  let hasOauthAccount = false;
-  let email = "";
-
-  try {
-    if (fs.existsSync(filePath)) {
-      exists = true;
-      const raw = fs.readFileSync(filePath, "utf8");
-      const data = JSON.parse(raw);
-      if (data && typeof data === "object") {
-        if (typeof data.userID === "string" && data.userID.trim()) {
-          userID = data.userID.trim();
-        }
-        if (typeof data.machineID === "string" && data.machineID.trim()) {
-          machineID = data.machineID.trim();
-        }
-        if (data.oauthAccount && typeof data.oauthAccount === "object") {
-          hasOauthAccount = Boolean(data.oauthAccount.accountUuid || data.oauthAccount.emailAddress);
-          email = typeof data.oauthAccount.emailAddress === "string" ? data.oauthAccount.emailAddress : "";
-        }
-      }
-    }
-  } catch {
-    // Malformed or unreadable file: return safe defaults
-  }
-
-  return {
-    exists,
-    path: filePath,
-    userID,
-    machineID,
-    userIdShort: shortHexId(userID),
-    machineIdShort: shortHexId(machineID),
-    hasOauthAccount,
-    email,
-    claudeRunning
-  };
-}
-
-/**
- * Safely rotates userID & machineID in ~/.claude.json without touching oauthAccount.
- * Refuses if Claude Code CLI is currently running; backs up first and writes atomically (mode 0o600).
- */
-export function rotateDeviceIdentity() {
-  if (isClaudeCliRunning()) {
-    return {
-      ok: false,
-      error: "检测到 Claude Code 正在运行，请先退出所有 CLI 会话后再轮换设备码"
-    };
-  }
-
-  const filePath = claudeJsonPath();
-  const existed = fs.existsSync(filePath);
-  let data = {};
-  let rawOriginal = null;
-
-  if (existed) {
-    try {
-      rawOriginal = fs.readFileSync(filePath, "utf8");
-      const parsed = JSON.parse(rawOriginal);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return {
-          ok: false,
-          error: "~/.claude.json 格式异常（非 JSON 对象），已中止轮换以保护现有配置"
-        };
-      }
-      data = parsed;
-    } catch (err) {
-      return {
-        ok: false,
-        error: `读取或解析 ~/.claude.json 失败（${err.message}），已中止轮换以保护登录配置`
-      };
-    }
-  }
-
-  let backupPath = null;
-  if (existed && rawOriginal !== null) {
-    backupPath = `${filePath}.bak-${Date.now()}`;
-    try {
-      fs.writeFileSync(backupPath, rawOriginal, { mode: 0o600 });
-      fs.chmodSync(backupPath, 0o600);
-    } catch (err) {
-      return {
-        ok: false,
-        error: `备份 ~/.claude.json 失败（${err.message}），已中止轮换`
-      };
-    }
-  }
-
-  const previousUserIdShort = shortHexId(typeof data.userID === "string" ? data.userID : "");
-  const newUserID = crypto.randomBytes(32).toString("hex");
-  const newMachineID = crypto.randomBytes(32).toString("hex");
-
-  // Replace ONLY device identifiers; preserve oauthAccount and all other settings untouched
-  data.userID = newUserID;
-  data.machineID = newMachineID;
-  delete data.summonSidKey;
-  delete data.remoteControlMachineId;
-
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    fs.chmodSync(tmpPath, 0o600);
-    fs.renameSync(tmpPath, filePath);
-    fs.chmodSync(filePath, 0o600);
-  } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch {}
-    return {
-      ok: false,
-      error: `写入 ~/.claude.json 失败：${err.message}`
-    };
-  }
-
-  return {
-    ok: true,
-    backupPath,
-    previousUserIdShort,
-    newUserIdShort: shortHexId(newUserID),
-    newMachineIdShort: shortHexId(newMachineID)
-  };
 }

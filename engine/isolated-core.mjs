@@ -8,14 +8,20 @@ import { execFile, spawn } from "node:child_process";
 import { detectPhysicalInterface, probeTunMode } from "./system-probes.mjs";
 import { findBestMihomoBinary, getKernelStatus, installPinnedKernel } from "./mihomo-kernel.mjs";
 import { importNodesFromSource, maskServerHost } from "./proxy-sources.mjs";
-import { getIsolatedGroupNames, getSelectedExitName, getSnapshotExitName, SELECT_EXIT_REASON } from "./proxy-selection.mjs";
+import {
+  getIsolatedGroupNames, getSnapshotExitName, isSnapshotOnlySource, routeHealth, SELECT_EXIT_REASON, SetupError,
+  snapshotSourceMatches
+} from "./proxy-selection.mjs";
+import { writePrivateFile } from "./config-store.mjs";
 
 export { detectPhysicalInterface };
 
-const DEFAULT_CLASH_VERGE_YAML = path.join(
-  os.homedir(),
-  "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"
-);
+function defaultClashVergeYamlPath() {
+  return path.join(
+    os.homedir(),
+    "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"
+  );
+}
 
 const VALID_BIND_MODES = new Set(["auto", "always", "off"]);
 
@@ -69,6 +75,7 @@ export class IsolatedMihomoManager {
     relayGroupName,
     residentialNodeName = "",
     proxySourceApp = "auto",
+    singleProxy = false,
     bindPhysicalIfaceMode = "auto",
     onEvent = () => {}
   }) {
@@ -89,10 +96,11 @@ export class IsolatedMihomoManager {
     const groups = getIsolatedGroupNames({ chainGroupName, relayGroupName });
     this.chainGroupName = groups.chainGroupName;
     this.relayGroupName = groups.relayGroupName;
-    this.residentialNodeName = getSelectedExitName(residentialNodeName);
+    this.residentialNodeName = residentialNodeName.trim();
     this.proxySourceApp = typeof proxySourceApp === "string" && proxySourceApp.trim()
       ? proxySourceApp.trim().toLowerCase()
       : "auto";
+    this.singleProxy = singleProxy === true;
     this.bindPhysicalIfaceMode = VALID_BIND_MODES.has(bindPhysicalIfaceMode)
       ? bindPhysicalIfaceMode
       : "auto";
@@ -104,7 +112,7 @@ export class IsolatedMihomoManager {
 
     this.child = null;
     this.snapshot = null;
-    this.snapshotExitName = "";
+    this.snapshotRevision = 0;
     this.physicalIface = null;
     this.boundIface = null;
     this.binaryPath = null;
@@ -132,6 +140,7 @@ export class IsolatedMihomoManager {
       relayCount: 0,
       relayGroupNow: "",
       relayHealthy: false,
+      relayRequired: !this.singleProxy,
       chainGroupNow: "",
       chainHealthy: false,
       residentialNodeName: this.residentialNodeName,
@@ -148,7 +157,7 @@ export class IsolatedMihomoManager {
     fs.chmodSync(this.sockDir, 0o700);
   }
 
-  updateOptions({ proxySourceApp, residentialNodeName, bindPhysicalIfaceMode } = {}) {
+  updateOptions({ proxySourceApp, residentialNodeName, singleProxy, bindPhysicalIfaceMode } = {}) {
     if (typeof proxySourceApp === "string" && proxySourceApp.trim()) {
       this.proxySourceApp = proxySourceApp.trim().toLowerCase();
     }
@@ -156,12 +165,17 @@ export class IsolatedMihomoManager {
       this.residentialNodeName = residentialNodeName.trim();
       this.status.residentialNodeName = this.getSelectedExitName();
     }
+    if (typeof singleProxy === "boolean") {
+      this.singleProxy = singleProxy;
+      this.status.relayRequired = !singleProxy;
+    }
     if (typeof bindPhysicalIfaceMode === "string" && VALID_BIND_MODES.has(bindPhysicalIfaceMode)) {
       this.bindPhysicalIfaceMode = bindPhysicalIfaceMode;
     }
     return {
       proxySourceApp: this.proxySourceApp,
       residentialNodeName: this.residentialNodeName,
+      singleProxy: this.singleProxy,
       bindPhysicalIfaceMode: this.bindPhysicalIfaceMode
     };
   }
@@ -258,54 +272,117 @@ export class IsolatedMihomoManager {
   // ─────────────────────────────────────────── Snapshot & multi-source import
 
   getSelectedExitName() {
-    return this.residentialNodeName || this.snapshotExitName;
+    return this.residentialNodeName;
+  }
+
+  matchesSnapshot(snapshot) {
+    const name = this.getSelectedExitName();
+    return Boolean(name && getSnapshotExitName(snapshot, name, this.singleProxy) && snapshotSourceMatches(snapshot, this.proxySourceApp));
   }
 
   loadSnapshot() {
     try {
-      if (fs.existsSync(this.snapshotPath)) {
-        const data = JSON.parse(fs.readFileSync(this.snapshotPath, "utf8"));
-        const snapshotExitName = getSnapshotExitName(data);
-        if (snapshotExitName) {
-          this.snapshot = data;
-          this.snapshotExitName = snapshotExitName;
-          this.status.residentialNodeName = this.getSelectedExitName();
-          this.status.snapshotImportedAt = data.importedAt || null;
-          this.status.sourceApp = data.sourceApp || "clash-verge";
-          this.status.relayCount = data.relayNodes.length;
-          this.status.residentialServerMasked = data.residentialServerMasked || maskServerHost(data.residentialNode.server);
-          return data;
+      const data = JSON.parse(fs.readFileSync(this.snapshotPath, "utf8"));
+      return this.matchesSnapshot(data) ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  rememberSnapshot(snapshot) {
+    this.snapshot = snapshot;
+    this.status.residentialNodeName = this.getSelectedExitName();
+    this.status.snapshotImportedAt = snapshot?.importedAt || null;
+    this.status.sourceApp = snapshot ? snapshot.sourceApp || "clash-verge" : null;
+    this.status.relayCount = snapshot?.relayNodes.length || 0;
+    this.status.residentialServerMasked = snapshot
+      ? snapshot.residentialServerMasked || maskServerHost(snapshot.residentialNode.server)
+      : "***.***.***.***";
+  }
+
+  saveSnapshot(snapshot) {
+    writePrivateFile(this.snapshotPath, JSON.stringify(snapshot, null, 2));
+    this.snapshotRevision++;
+    this.rememberSnapshot(snapshot);
+  }
+
+  captureConfigChange() {
+    let bytes = null;
+    try {
+      bytes = fs.readFileSync(this.snapshotPath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    let configBytes = null;
+    try {
+      configBytes = fs.readFileSync(this.configPath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    return {
+      bytes, configBytes, snapshot: this.snapshot, snapshotRevision: this.snapshotRevision,
+      child: this.child, binaryPath: this.binaryPath, status: { ...this.status }
+    };
+  }
+
+  async restoreConfigChange(previous, options) {
+    const snapshotChanged = this.snapshotRevision !== previous.snapshotRevision;
+    this.updateOptions(options);
+    this.binaryPath = previous.binaryPath;
+    let restoredRunningCore = false;
+    try {
+      if (previous.child && this.child !== previous.child) {
+        if (!previous.snapshot) throw new Error("找不到此前运行的节点快照");
+        const restored = await this._spawnWithSnapshot(previous.snapshot);
+        if (!restored.online || !restored.chainHealthy || !restored.relayHealthy) throw new Error("旧代理核心未能恢复");
+        restoredRunningCore = true;
+      } else if (!previous.child && this.child) {
+        await this.stop();
+      }
+    } finally {
+      try {
+        if (!restoredRunningCore) {
+          if (previous.configBytes === null) {
+            fs.rmSync(this.configPath, { force: true });
+          } else if (this.child !== previous.child && previous.configBytes !== undefined) {
+            writePrivateFile(this.configPath, previous.configBytes);
+          }
+        }
+      } finally {
+        try {
+          if (snapshotChanged) {
+            if (previous.bytes === null) fs.rmSync(this.snapshotPath, { force: true });
+            else writePrivateFile(this.snapshotPath, previous.bytes);
+            this.snapshotRevision = previous.snapshotRevision;
+          }
+        } finally {
+          this.rememberSnapshot(previous.snapshot);
         }
       }
-    } catch {}
-    return null;
+    }
+    if (this.child === previous.child) this.status = previous.status;
   }
 
-  saveSnapshot(snap) {
-    this.ensureDirs();
-    const tmp = `${this.snapshotPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(snap, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, this.snapshotPath);
-    fs.chmodSync(this.snapshotPath, 0o600);
-    this.snapshot = snap;
-    this.snapshotExitName = getSnapshotExitName(snap);
-    this.status.residentialNodeName = this.getSelectedExitName();
-    this.status.snapshotImportedAt = snap.importedAt;
-    this.status.sourceApp = snap.sourceApp || null;
-    this.status.relayCount = snap.relayNodes.length;
-    this.status.residentialServerMasked = snap.residentialServerMasked;
-  }
-
-  _importSnapshot(existingSnapshot = null) {
+  _importSnapshot(existingSnapshot = null, setupInput = undefined) {
+    if (isSnapshotOnlySource(this.proxySourceApp)) {
+      if (setupInput === undefined) {
+        throw new SetupError("未找到与当前选择匹配的已导入节点，请在首次设置向导中重新导入");
+      }
+      return importNodesFromSource({
+        appId: this.proxySourceApp,
+        residentialNodeName: this.residentialNodeName,
+        existingSnapshot,
+        singleProxy: this.singleProxy,
+        setupInput
+      });
+    }
     const isCustomClashPath =
       Boolean(this.clashYamlPath) &&
-      path.resolve(this.clashYamlPath) !== path.resolve(DEFAULT_CLASH_VERGE_YAML) &&
+      path.resolve(this.clashYamlPath) !== path.resolve(defaultClashVergeYamlPath()) &&
       fs.existsSync(this.clashYamlPath);
 
     let configPath;
-    if (this.proxySourceApp === "clash-verge") {
-      configPath = this.clashYamlPath && fs.existsSync(this.clashYamlPath) ? this.clashYamlPath : undefined;
-    } else if (this.proxySourceApp === "auto" && isCustomClashPath) {
+    if ((this.proxySourceApp === "clash-verge" || this.proxySourceApp === "auto") && isCustomClashPath) {
       configPath = this.clashYamlPath;
     }
 
@@ -314,7 +391,8 @@ export class IsolatedMihomoManager {
       configPath,
       scriptJsPath: this.scriptJsPath,
       residentialNodeName: this.residentialNodeName,
-      existingSnapshot
+      existingSnapshot,
+      singleProxy: this.singleProxy
     });
   }
 
@@ -379,21 +457,29 @@ export class IsolatedMihomoManager {
     return { bindIface, ifaceBindActive, ifaceBindReason, ifaceInfo, tun };
   }
 
-  buildRuntimeConfig(snapshot, ifaceName = null) {
-    const selectedExitName = getSelectedExitName(this.residentialNodeName, snapshot);
+  buildRuntimeConfig(snapshot, ifaceName = null, credentials = this) {
+    const selectedExitName = this.getSelectedExitName();
     if (!selectedExitName) throw new Error(SELECT_EXIT_REASON);
-    if (!getSnapshotExitName(snapshot, selectedExitName)) {
+    if (!this.matchesSnapshot(snapshot)) {
       throw new Error(`独立快照中没有当前选择的出口节点「${selectedExitName}」`);
     }
 
     const residential = {
       ...snapshot.residentialNode,
       name: selectedExitName,
-      "dialer-proxy": this.relayGroupName,
+      ...(this.singleProxy ? {} : { "dialer-proxy": this.relayGroupName }),
       udp: false
     };
-    const proxies = [...snapshot.relayNodes, residential];
+    const proxies = this.singleProxy ? [residential] : [...snapshot.relayNodes, residential];
     const relayNames = snapshot.relayNodes.map((p) => p.name);
+    const relayGroups = this.singleProxy ? [] : [{
+      name: this.relayGroupName,
+      type: "url-test",
+      url: "https://www.gstatic.com/generate_204",
+      interval: 300,
+      tolerance: 50,
+      proxies: relayNames
+    }];
 
     const defaultBootstrapDns = ["223.5.5.5", "119.29.29.29", "1.1.1.1"];
     const proxyServerDns = ["https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"];
@@ -403,7 +489,7 @@ export class IsolatedMihomoManager {
       "mixed-port": this.corePort,
       "bind-address": "127.0.0.1",
       "allow-lan": false,
-      authentication: [`${this.proxyUser}:${this.proxyPass}`],
+      authentication: [`${this.proxyUser}:${credentials.proxyPass}`],
       "skip-auth-prefixes": [],
       mode: "rule",
       ipv6: false,
@@ -414,7 +500,7 @@ export class IsolatedMihomoManager {
       "geo-auto-update": false,
       "external-controller": "",
       "external-controller-unix": this.sockPath,
-      secret: this.apiSecret,
+      secret: credentials.apiSecret,
       tun: { enable: false },
       profile: { "store-selected": false },
       dns: {
@@ -431,14 +517,7 @@ export class IsolatedMihomoManager {
       },
       proxies,
       "proxy-groups": [
-        {
-          name: this.relayGroupName,
-          type: "url-test",
-          url: "https://www.gstatic.com/generate_204",
-          interval: 300,
-          tolerance: 50,
-          proxies: relayNames
-        },
+        ...relayGroups,
         {
           name: this.chainGroupName,
           type: "select",
@@ -462,7 +541,7 @@ export class IsolatedMihomoManager {
 
   async validateConfig(binaryPath, configObj) {
     this.ensureDirs();
-    const tmpPath = path.join(this.coreDir, `validate-${Date.now()}.yaml`);
+    const tmpPath = path.join(this.coreDir, `validate-${crypto.randomUUID()}.yaml`);
     fs.writeFileSync(tmpPath, JSON.stringify(configObj, null, 2), { mode: 0o600 });
     try {
       await execFileAsync(binaryPath, ["-t", "-d", this.coreDir, "-f", tmpPath], 15000);
@@ -536,22 +615,19 @@ export class IsolatedMihomoManager {
   }
 
   async start() {
-    this.ensureDirs();
     this.stopping = false;
-
-    try {
-      this._acquireLock();
-    } catch {
-      return this.status;
-    }
-
-    let snap = this.loadSnapshot();
     if (!this.getSelectedExitName()) {
       this.status.online = false;
       this.status.error = SELECT_EXIT_REASON;
       return this.status;
     }
 
+    this.ensureDirs();
+    try {
+      this._acquireLock();
+    } catch {
+      return this.status;
+    }
     const best = findBestMihomoBinary(this.stateDir);
     this.binaryPath = best?.path || null;
     this.status.binaryPath = this.binaryPath;
@@ -562,18 +638,13 @@ export class IsolatedMihomoManager {
       return this.status;
     }
 
-    if (!snap || this.getSelectedExitName() !== this.snapshotExitName) {
-      try {
-        snap = this._importSnapshot(null);
-        this.saveSnapshot(snap);
-      } catch (err) {
-        this.status.online = false;
-        this.status.error = `初始化独立节点快照失败：${err.message}`;
-        return this.status;
-      }
-    }
-
-    return this._spawnWithSnapshot(snap);
+    const frozen = this.loadSnapshot();
+    const snapshot = frozen || this._importSnapshot(null);
+    const status = await this._spawnWithSnapshot(snapshot);
+    if (!status.online || !status.chainHealthy || !status.relayHealthy) throw new Error(status.error || "独立核心未能采用所选出口");
+    if (frozen) this.rememberSnapshot(frozen);
+    else this.saveSnapshot(snapshot);
+    return status;
   }
 
   async _spawnWithSnapshot(snap) {
@@ -581,34 +652,40 @@ export class IsolatedMihomoManager {
 
     const binding = await this._resolveInterfaceBinding({ forceTun: true });
 
-    // Fresh per-boot credentials
-    this.proxyPass = crypto.randomBytes(32).toString("hex");
-    this.apiSecret = crypto.randomBytes(32).toString("hex");
-
-    const runtimeCfg = this.buildRuntimeConfig(snap, binding.bindIface);
+    // Validate fresh credentials without changing the running core's credentials.
+    const credentials = {
+      proxyPass: crypto.randomBytes(32).toString("hex"),
+      apiSecret: crypto.randomBytes(32).toString("hex")
+    };
+    const runtimeCfg = this.buildRuntimeConfig(snap, binding.bindIface, credentials);
     await this.validateConfig(this.binaryPath, runtimeCfg);
 
     await this.stop();
     this.stopping = false;
     this.killStalePid();
+    this.proxyPass = credentials.proxyPass;
+    this.apiSecret = credentials.apiSecret;
 
-    fs.writeFileSync(this.configPath, JSON.stringify(runtimeCfg, null, 2), { mode: 0o600 });
+    writePrivateFile(this.configPath, JSON.stringify(runtimeCfg, null, 2));
     const logFd = fs.openSync(this.logPath, "a", 0o600);
-
-    const child = spawn(this.binaryPath, ["-d", this.coreDir, "-f", this.configPath], {
-      stdio: ["ignore", logFd, logFd],
-      env: {
-        PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-        HOME: this.coreDir
-      }
-    });
-    fs.closeSync(logFd);
-
+    let child;
+    try {
+      child = spawn(this.binaryPath, ["-d", this.coreDir, "-f", this.configPath], {
+        stdio: ["ignore", logFd, logFd],
+        env: {
+          PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+          HOME: this.coreDir
+        }
+      });
+    } finally {
+      fs.closeSync(logFd);
+    }
     this.child = child;
     this.boundIface = binding.bindIface;
-    fs.writeFileSync(this.pidPath, String(child.pid), { mode: 0o600 });
-    this.status.pid = child.pid;
-
+    const spawned = new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
     child.on("exit", (code, signal) => {
       if (this.child === child) {
         this.child = null;
@@ -622,6 +699,9 @@ export class IsolatedMihomoManager {
     });
 
     try {
+      await spawned;
+      writePrivateFile(this.pidPath, String(child.pid));
+      this.status.pid = child.pid;
       const ver = await this.waitForReady(8000);
       this._writeLock(child.pid);
       this.status.online = true;
@@ -645,7 +725,7 @@ export class IsolatedMihomoManager {
       this.status.kernelSource = best?.source || null;
     }
     const snap = this.snapshot || this.loadSnapshot();
-    if (!snap || !this.binaryPath || this.getSelectedExitName() !== this.snapshotExitName) {
+    if (!this.matchesSnapshot(snap) || !this.binaryPath) {
       return this.start();
     }
     this.restarting = true;
@@ -656,7 +736,7 @@ export class IsolatedMihomoManager {
     }
   }
 
-  async syncFromClashAndRestart() {
+  async syncFromClashAndRestart(setupInput = undefined, { verifyExit = null } = {}) {
     const existingSnapshot = this.snapshot || this.loadSnapshot();
     if (!this.getSelectedExitName()) throw new Error(SELECT_EXIT_REASON);
     this._acquireLock();
@@ -666,28 +746,26 @@ export class IsolatedMihomoManager {
     this.status.binaryPath = this.binaryPath;
     this.status.kernelSource = best?.source || null;
     if (!this.binaryPath) {
-      throw new Error("未找到可用的 Mihomo 内核，请先下载内置内核或安装 Clash Verge");
+      throw new SetupError("未找到可用的 Mihomo 内核，请先下载内置内核或安装 Clash Verge");
     }
 
-    const newSnap = this._importSnapshot(existingSnapshot);
-    const binding = await this._resolveInterfaceBinding({ forceTun: true });
-    const candidateCfg = this.buildRuntimeConfig(newSnap, binding.bindIface);
-
-    // Atomic preflight validation BEFORE touching running instance
-    await this.validateConfig(this.binaryPath, candidateCfg);
-    this.saveSnapshot(newSnap);
-
+    const newSnap = this._importSnapshot(existingSnapshot, setupInput);
     this.restarting = true;
     try {
-      await this._spawnWithSnapshot(newSnap);
-      return this.status;
+      const status = await this._spawnWithSnapshot(newSnap);
+      if (!status.online || !status.chainHealthy || !status.relayHealthy) throw new Error(status.error || "独立核心未能采用所选出口");
+      if (typeof verifyExit === "function") {
+        await verifyExit(newSnap, status);
+      }
+      this.saveSnapshot(newSnap);
+      return status;
     } finally {
       this.restarting = false;
     }
   }
 
-  async checkPhysicalInterfaceChange() {
-    if (!this.snapshot || !this.binaryPath || this.restarting || this.stopping || this.status.lockHeldByOther) {
+  async checkPhysicalInterfaceChange(withRoutingChange) {
+    if (!this.matchesSnapshot(this.snapshot) || !this.binaryPath || this.restarting || this.stopping || this.status.lockHeldByOther) {
       return false;
     }
     try {
@@ -699,7 +777,7 @@ export class IsolatedMihomoManager {
       if (nextBound !== prevBound) {
         this.restarting = true;
         try {
-          await this._spawnWithSnapshot(this.snapshot);
+          await withRoutingChange(() => this._spawnWithSnapshot(this.snapshot));
           const fromDesc = prevBound || prevIface || "系统路由";
           const toDesc = nextBound || "系统路由（未绑定物理口）";
           this.onEvent({
@@ -748,13 +826,9 @@ export class IsolatedMihomoManager {
       const proxies = proxiesResp.proxies || {};
       const selectedExitName = this.getSelectedExitName();
       const chainGroup = proxies[this.chainGroupName] || {};
-      const resNode = proxies[selectedExitName] || {};
-      const relayGroup = proxies[this.relayGroupName] || {};
-      const relayNow = relayGroup.now || "";
-      const relayValid = Boolean(relayNow) && !/^(DIRECT|REJECT|REJECT-DROP)$/i.test(relayNow);
-      const chainValid =
-        Boolean(selectedExitName) && chainGroup.now === selectedExitName &&
-        resNode["dialer-proxy"] === this.relayGroupName;
+      const { chainValid, relayValid, relayNow, relayRequired } = routeHealth(
+        proxies, selectedExitName, this.chainGroupName, this.relayGroupName, this.singleProxy
+      );
 
       this.status = {
         ...this.status,
@@ -764,6 +838,7 @@ export class IsolatedMihomoManager {
         chainHealthy: chainValid,
         relayGroupNow: relayNow,
         relayHealthy: relayValid,
+        relayRequired,
         activeConnections: Array.isArray(connsResp.connections) ? connsResp.connections.length : 0,
         error: null
       };
@@ -798,7 +873,7 @@ export class IsolatedMihomoManager {
     this.stopping = true;
     const proc = this.child;
     this.child = null;
-    if (proc && proc.exitCode === null) {
+    if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
       await new Promise((resolve) => {
         let done = false;
         const finish = () => {
