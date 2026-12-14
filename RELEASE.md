@@ -2,12 +2,9 @@
 
 本文件说明公开发布前必须满足的条件和验证方法。尚未满足的条件会让 `scripts/check-release.sh` 失败。
 
-## 当前阻塞项
+## 当前待确认项
 
-- 所有者尚未选择许可证，仓库根目录没有 `LICENSE`。在选定前不要添加或暗示任何许可证。
-- `engine/data/mainland-ipv4.txt` 的来源与授权尚未确认，见 `engine/data/README.md`，其中的 `PROVENANCE_PENDING` 标记必须在确认后移除。
-- 工作区存在未提交的改动，无法在干净检出中验证。
-- 私下报告渠道需要在 `SECURITY.md` 中确认。
+- 私下报告渠道需要在 `SECURITY.md` 中确认（启用 GitHub 私有漏洞报告，或补充维护者的私下联系方式）。
 - 尚无经过所有者身份签名和公证的应用；`build.sh` 只做临时签名。
 
 ## 发布内容

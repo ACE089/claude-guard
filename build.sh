@@ -25,6 +25,7 @@ mkdir -p "$BUILD_APP/Contents/Resources/ui"
 # Only ship runtime assets. Local proxy profiles, snapshots and logs stay outside the app.
 cp -X "$ROOT_DIR/engine/"*.mjs "$BUILD_APP/Contents/Resources/engine/"
 cp -X "$ROOT_DIR/engine/data/mainland-ipv4.txt" "$BUILD_APP/Contents/Resources/engine/data/"
+cp -X "$ROOT_DIR/engine/data/LICENSE" "$BUILD_APP/Contents/Resources/engine/data/"
 cp -X "$ROOT_DIR/ui/"{index.html,locale.js,app.js,styles.css} "$BUILD_APP/Contents/Resources/ui/"
 cp -X "$ROOT_DIR/macos/ClaudeGuard.icns" "$BUILD_APP/Contents/Resources/ClaudeGuard.icns"
 

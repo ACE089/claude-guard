@@ -95,4 +95,8 @@ When the macOS web view language is English, the exit wizard, its statuses, hint
 
 支持范围外的主要差异：启动器是 Swift（AppKit、WebKit）程序，进程管理用 macOS 的 `open` 和 Terminal.app；网络与系统探测依赖 `scutil`、`ifconfig`、`netstat`、`defaults` 和 `osascript`；路径使用 `~/Library/Application Support` 和 `/Applications`；独立核心的内置内核只提供 darwin 资产；自动写入的 shell 配置只覆盖 zsh；打包由 `build.sh` 生成 `.app` 并做临时签名。
 
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0）开源许可。内置数据 `engine/data/mainland-ipv4.txt` 遵循 MIT License（归属见 [engine/data/LICENSE](engine/data/LICENSE) 与 [engine/data/README.md](engine/data/README.md)）。
+
 另见 [SECURITY.md](SECURITY.md)、[RELEASE.md](RELEASE.md) 和 [engine/data/README.md](engine/data/README.md)。

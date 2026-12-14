@@ -2,20 +2,18 @@
 
 ## mainland-ipv4.txt
 
-- 内容：大陆 IPv4 地址段（CIDR，每行一个），用于判断出口是否位于大陆。
-- 路径：`engine/data/mainland-ipv4.txt`，`build.sh` 会把它复制进应用包。
-- 当前文件的 SHA-256（已测量）：`1b7c2c74c475fd5732bb4eda9c5d82e2e99d7d62872f3ff7938550d752fb4849`
-- 来源与授权：**未知**。本仓库没有记录这份数据的来源、生成方式和许可条款。
-- 状态标记：`PROVENANCE_PENDING`（确认来源与授权后才可移除；`scripts/check-release.sh` 在标记存在时拒绝发布）。
+- 内容：中国大陆 IPv4 地址段（CIDR，每行一个，共 6,204 条），用于本地离线判断出口是否位于大陆。
+- 路径：`engine/data/mainland-ipv4.txt`，`build.sh` 会将本文件连同同目录的 `LICENSE` 一起复制进应用包。
+- SHA-256（已逐字节核对）：`1b7c2c74c475fd5732bb4eda9c5d82e2e99d7d62872f3ff7938550d752fb4849`
+- 来源：`https://github.com/Lee-xeo/Claude-Cage`（`internal/exitpolicy/data/mainland-ipv4.txt`，上游数据归属 `Copyright (c) 2017 Yifan Gao`）。
+- 授权：**MIT License**（与本项目 GPL-3.0 兼容），完整授权文本与版权声明见同目录 [LICENSE](LICENSE)。
 
 ### 更新或替换
 
-1. 确定权威来源和授权条款，记录在本文件中（来源、获取日期、授权）。
+1. 确定权威来源和授权条款，记录在本文件中（来源、获取日期、授权），并同步更新或保留相应的许可证文件。
 2. 重新生成或替换数据，逐项核对 CIDR 的格式和覆盖范围，并与来源交叉验证。
 3. 重新计算 SHA-256 并更新上面的摘要。
-4. 移除 `PROVENANCE_PENDING` 标记，运行 `node --test tests/*.test.mjs`。
-
-在来源与授权确认之前，不要分发包含该文件的版本，或改用来源明确的替代数据。
+4. 运行 `node --test tests/*.test.mjs` 与 `bash scripts/check-release.sh` 校验。
 
 ## 内置 Mihomo 内核
 
