@@ -12,7 +12,7 @@ import {
   getIsolatedGroupNames, getSnapshotExitName, isSnapshotOnlySource, routeHealth, SELECT_EXIT_REASON, SetupError,
   snapshotSourceMatches
 } from "./proxy-selection.mjs";
-import { writePrivateFile } from "./config-store.mjs";
+import { RELAY_UPDATE_DOMAINS, writePrivateFile } from "./config-store.mjs";
 
 export { detectPhysicalInterface };
 
@@ -76,6 +76,7 @@ export class IsolatedMihomoManager {
     residentialNodeName = "",
     proxySourceApp = "auto",
     singleProxy = false,
+    relayUpdateDownloads = true,
     bindPhysicalIfaceMode = "auto",
     onEvent = () => {}
   }) {
@@ -101,6 +102,7 @@ export class IsolatedMihomoManager {
       ? proxySourceApp.trim().toLowerCase()
       : "auto";
     this.singleProxy = singleProxy === true;
+    this.relayUpdateDownloads = relayUpdateDownloads !== false;
     this.bindPhysicalIfaceMode = VALID_BIND_MODES.has(bindPhysicalIfaceMode)
       ? bindPhysicalIfaceMode
       : "auto";
@@ -157,7 +159,7 @@ export class IsolatedMihomoManager {
     fs.chmodSync(this.sockDir, 0o700);
   }
 
-  updateOptions({ proxySourceApp, residentialNodeName, singleProxy, bindPhysicalIfaceMode } = {}) {
+  updateOptions({ proxySourceApp, residentialNodeName, singleProxy, relayUpdateDownloads, bindPhysicalIfaceMode } = {}) {
     if (typeof proxySourceApp === "string" && proxySourceApp.trim()) {
       this.proxySourceApp = proxySourceApp.trim().toLowerCase();
     }
@@ -169,6 +171,9 @@ export class IsolatedMihomoManager {
       this.singleProxy = singleProxy;
       this.status.relayRequired = !singleProxy;
     }
+    if (typeof relayUpdateDownloads === "boolean") {
+      this.relayUpdateDownloads = relayUpdateDownloads;
+    }
     if (typeof bindPhysicalIfaceMode === "string" && VALID_BIND_MODES.has(bindPhysicalIfaceMode)) {
       this.bindPhysicalIfaceMode = bindPhysicalIfaceMode;
     }
@@ -176,6 +181,7 @@ export class IsolatedMihomoManager {
       proxySourceApp: this.proxySourceApp,
       residentialNodeName: this.residentialNodeName,
       singleProxy: this.singleProxy,
+      relayUpdateDownloads: this.relayUpdateDownloads,
       bindPhysicalIfaceMode: this.bindPhysicalIfaceMode
     };
   }
@@ -484,6 +490,12 @@ export class IsolatedMihomoManager {
     const defaultBootstrapDns = ["223.5.5.5", "119.29.29.29", "1.1.1.1"];
     const proxyServerDns = ["https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"];
 
+    const relayUpdateRules = (!this.singleProxy && this.relayUpdateDownloads)
+      ? RELAY_UPDATE_DOMAINS.map(
+        (domain) => `AND,((IN-USER,${this.proxyUser}),(DOMAIN,${domain})),${this.relayGroupName}`
+      )
+      : [];
+
     // JSON is valid YAML 1.2 and avoids all YAML quoting/escaping pitfalls.
     const cfg = {
       "mixed-port": this.corePort,
@@ -527,6 +539,7 @@ export class IsolatedMihomoManager {
       rules: [
         "NETWORK,UDP,REJECT-DROP",
         "IP-CIDR6,::/0,REJECT-DROP,no-resolve",
+        ...relayUpdateRules,
         `IN-USER,${this.proxyUser},${this.chainGroupName}`,
         "MATCH,REJECT-DROP"
       ]

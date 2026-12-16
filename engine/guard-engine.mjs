@@ -27,7 +27,7 @@ import { detectProxySources, isSupportedProxySource, previewSetupNodes, setupNod
 import { getProxySelectionBlock, isSnapshotOnlySource, normalizeProxyPort, SetupError } from "./proxy-selection.mjs";
 import { findBestMihomoBinary, getKernelStatus, installPinnedKernel } from "./mihomo-kernel.mjs";
 import { hostInDomains } from "./direct-domains.mjs";
-import { GuardConfigError, isConfigBlocked, openGuardConfig, writePrivateFile } from "./config-store.mjs";
+import { GuardConfigError, isConfigBlocked, openGuardConfig, RELAY_UPDATE_DOMAINS, writePrivateFile } from "./config-store.mjs";
 import { changeDomain } from "./guard-settings.mjs";
 import {
   diagnosticSummary, publicClashMeta, publicEvent, publicExitCheck, publicIsolatedCore, publicKernelStatus,
@@ -347,6 +347,7 @@ const isolatedCore = new IsolatedMihomoManager({
   residentialNodeName: config.residentialNodeName,
   proxySourceApp: config.proxySourceApp,
   singleProxy: config.singleProxy,
+  relayUpdateDownloads: config.relayUpdateDownloads,
   bindPhysicalIfaceMode: config.bindPhysicalIfaceMode,
   onEvent: addEvent
 });
@@ -555,16 +556,19 @@ async function changeGuardSettings(rawPatch, options = null) {
   const sourceChanged = candidate.proxySourceApp !== previous.proxySourceApp;
   const nodeChanged = candidate.residentialNodeName !== previous.residentialNodeName;
   const singleChanged = candidate.singleProxy !== previous.singleProxy;
+  const relayUpdateChanged = candidate.relayUpdateDownloads !== previous.relayUpdateDownloads;
   const bindingChanged = candidate.bindPhysicalIfaceMode !== previous.bindPhysicalIfaceMode;
   const modeChanged = candidate.useIsolatedCore !== previous.useIsolatedCore;
   if (!setup && isSnapshotOnlySource(candidate.proxySourceApp) && (sourceChanged || (nodeChanged && candidate.residentialNodeName) || singleChanged)) {
     throw new GuardConfigError("导入的节点需要通过首次设置向导重新选择", 409, "setup_required_for_source");
   }
-  const needsCoreChange = sourceChanged || nodeChanged || singleChanged || bindingChanged || modeChanged || Boolean(setup);
+  const needsCoreChange = sourceChanged || nodeChanged || singleChanged || bindingChanged || modeChanged ||
+    (relayUpdateChanged && candidate.useIsolatedCore && !candidate.singleProxy) || Boolean(setup);
   const needsRecheck = needsCoreChange || candidate.manualPaused !== previous.manualPaused ||
     JSON.stringify(candidate.exitPolicy) !== JSON.stringify(previous.exitPolicy);
   if (!needsRecheck) {
     persistGuardSettings(patch);
+    if (relayUpdateChanged) isolatedCore.updateOptions(candidate);
     return { status: "saved", verified: false, exitCheck: null };
   }
 
@@ -1435,7 +1439,13 @@ function evaluateGatewayRequest(host, port, protocol, clientLabel = "网关客�
     return { allow: false, reason: "Domain not in ClaudeGuard allowlist" };
   }
 
-  const routeLabel = getUpstreamRouteLabel();
+  const viaFastRelay = config.useIsolatedCore &&
+    !config.singleProxy &&
+    config.relayUpdateDownloads !== false &&
+    RELAY_UPDATE_DOMAINS.includes(host);
+  const routeLabel = viaFastRelay
+    ? `${isolatedCore.relayGroupName}（高速中转）`
+    : getUpstreamRouteLabel();
 
   addEvent({
     action: "allowed",
@@ -1447,12 +1457,16 @@ function evaluateGatewayRequest(host, port, protocol, clientLabel = "网关客�
     target,
     attemptedRoute: routeLabel,
     actualRoute: routeLabel,
-    rule: inChainAllowlist
-      ? "Guard:Chain-Verified"
-      : inDevToolAllowlist
-        ? "Guard:DevTool-Residential"
-        : "Guard:Permissive-Isolated",
-    reason: `${clientLabel} 请求 ${target} 已通过租约与白名单校验，经「${routeLabel}」安全出口。`
+    rule: viaFastRelay
+      ? "Guard:Relay-Update-Download"
+      : inChainAllowlist
+        ? "Guard:Chain-Verified"
+        : inDevToolAllowlist
+          ? "Guard:DevTool-Residential"
+          : "Guard:Permissive-Isolated",
+    reason: viaFastRelay
+      ? `${clientLabel} 请求 ${target} 命中更新包高速分流，经「${routeLabel}」下载（不经家宽出口）。`
+      : `${clientLabel} 请求 ${target} 已通过租约与白名单校验，经「${routeLabel}」安全出口。`
   });
 
   return { allow: true, localDirect: false };

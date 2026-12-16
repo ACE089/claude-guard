@@ -218,7 +218,17 @@ test("single runtime config has no dialer or relay group while chains keep both"
   assert.equal(chain.proxies[1]["dialer-proxy"], "ClaudeGuard-Relay");
   assert.deepEqual(chain["proxy-groups"].map((group) => group.name), ["ClaudeGuard-Relay", "ClaudeGuard-Chain"]);
 
-  for (const cfg of [single, chain]) {
+  const relayDownloadRule = "AND,((IN-USER,guard),(DOMAIN,storage.googleapis.com)),ClaudeGuard-Relay";
+  assert.equal(single.rules.includes(relayDownloadRule), false);
+  const relayIdx = chain.rules.indexOf(relayDownloadRule);
+  const chainIdx = chain.rules.indexOf("IN-USER,guard,ClaudeGuard-Chain");
+  assert.ok(relayIdx >= 0 && relayIdx < chainIdx, "chain mode routes storage.googleapis.com via relay before chain");
+
+  const chainNoRelayDownload = manager(dir, { relayUpdateDownloads: false })
+    .buildRuntimeConfig(yamlSnapshot(false), null, credentials);
+  assert.equal(chainNoRelayDownload.rules.includes(relayDownloadRule), false);
+
+  for (const cfg of [single, chain, chainNoRelayDownload]) {
     assert.equal(cfg["allow-lan"], false);
     assert.equal(cfg["bind-address"], "127.0.0.1");
     assert.equal(cfg.rules.at(-1), "MATCH,REJECT-DROP");

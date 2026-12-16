@@ -1277,6 +1277,7 @@ function renderState(state) {
   $("cfgStrictMode").checked = Boolean(config.strictMode);
   $("cfgHardenCliEnv").checked = config.hardenCliEnv !== false;
   $("cfgDisableTelemetry").checked = config.disableNonEssentialTraffic !== false;
+  $("cfgRelayUpdateDownloads").checked = config.relayUpdateDownloads !== false;
   $("cfgAllowLocalMcp").checked = Boolean(config.allowLocalMcp);
   $("cfgAutoKill").checked = Boolean(config.autoKillBypass);
   $("cfgMaskSensitive").checked = Boolean(config.maskSensitive);
@@ -1635,6 +1636,15 @@ $("cfgHardenCliEnv").addEventListener("change", (e) =>
 $("cfgDisableTelemetry").addEventListener("change", (e) =>
   patchConfig({ disableNonEssentialTraffic: e.target.checked }, e.target.checked ? "已禁用 CLI 非必要遥测" : "已恢复默认遥测设置")
 );
+$("cfgRelayUpdateDownloads").addEventListener("change", async (e) => {
+  const box = e.target;
+  const enabled = box.checked;
+  const ok = await patchConfig(
+    { relayUpdateDownloads: enabled },
+    enabled ? "已开启更新包高速中转分流（链式模式生效）" : "已关闭更新包高速中转，恢复走家宽出口"
+  );
+  if (!ok) box.checked = !enabled;
+});
 $("cfgAllowLocalMcp").addEventListener("change", (e) =>
   patchConfig({ allowLocalMcp: e.target.checked }, e.target.checked ? "已放行本机回环 MCP" : "已关闭回环 MCP 直连")
 );

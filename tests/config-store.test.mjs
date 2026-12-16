@@ -71,10 +71,12 @@ test("legacy config round-trips partial updates without losing unknown data or d
   assert.deepEqual(store.config.chainDomains, []);
   assert.deepEqual(store.config.devToolDomains, []);
   assert.equal(store.config.allowDevToolDomains, true);
+  assert.equal(store.config.relayUpdateDownloads, true);
   assert.equal(Object.hasOwn(store.config, "futureField"), false);
 
-  const candidate = store.prepare({ exitPolicy: { mode: "static" } });
+  const candidate = store.prepare({ exitPolicy: { mode: "static" }, relayUpdateDownloads: false });
   assert.equal(candidate.exitPolicy.expectedCountry, "US");
+  assert.equal(candidate.relayUpdateDownloads, false);
   store.commit(candidate);
 
   const reopened = openGuardConfig(file);
@@ -84,6 +86,7 @@ test("legacy config round-trips partial updates without losing unknown data or d
   assert.equal(reopened.config.exitPolicy.mode, "static");
   assert.equal(reopened.config.exitPolicy.expectedCountry, "US");
   assert.equal(reopened.config.allowDevToolDomains, true);
+  assert.equal(reopened.config.relayUpdateDownloads, false);
   assert.equal(reopened.config.futureField, undefined);
   const saved = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(saved.schemaVersion, 1);

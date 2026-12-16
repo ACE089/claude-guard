@@ -650,6 +650,17 @@
 
             <label class="setting-row setting-row-clickable">
               <div class="setting-left">
+                <span class="row-label">链式模式下更新包走高速中转</span>
+                <span class="help-tip" title="仅在链式独立核心模式下生效：将 storage.googleapis.com 的 CLI 更新下载分流至高速中转组，不经慢速家宽出口；所有认证与 API 流量仍锁死在家宽">?</span>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="cfgRelayUpdateDownloads" />
+                <span class="switch-track"></span>
+              </span>
+            </label>
+
+            <label class="setting-row setting-row-clickable">
+              <div class="setting-left">
                 <span class="row-label">仅允许回环 MCP</span>
                 <span class="help-tip" title="仅放行 127.0.0.1 / localhost / ::1 本地 MCP，拦截局域网与保留元数据段">?</span>
               </div>

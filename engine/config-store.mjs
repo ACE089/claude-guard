@@ -38,6 +38,10 @@ export const ESSENTIAL_AUTH_DOMAINS = [
   "storage.googleapis.com"
 ];
 
+export const RELAY_UPDATE_DOMAINS = [
+  "storage.googleapis.com"
+];
+
 const DEFAULT_CHAIN_DOMAINS = [
   ...ESSENTIAL_AUTH_DOMAINS,
   "ping0.cc",
@@ -74,6 +78,7 @@ const DEFAULT_CONFIG = {
   bindPhysicalIfaceMode: "auto", // 物理网卡绑定模式："auto"（兼容 TUN）| "always" | "off"
   hardenCliEnv: true,          // true: 清理继承的云/API/会话环境变量并对齐出口时区与终端画像
   disableNonEssentialTraffic: true, // true: 注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 抑制遥测与错误上报
+  relayUpdateDownloads: true,  // true: 链式独立核心模式下将更新大包域名（storage.googleapis.com）分流至高速中转组，不经慢速家宽出口
   claudeWorkDir: os.homedir(),
   chainGroupName: "",
   relayGroupName: "",
@@ -94,7 +99,7 @@ const SCHEMA_VERSION = 1;
 const BOOLEAN_FIELDS = [
   "useIsolatedCore", "singleProxy", "manualPaused", "strictMode", "allowDevToolDomains",
   "autoKillBypass", "allowLocalMcp", "maskSensitive", "hardenCliEnv",
-  "disableNonEssentialTraffic"
+  "disableNonEssentialTraffic", "relayUpdateDownloads"
 ];
 const TEXT_FIELDS = ["claudeWorkDir", "chainGroupName", "relayGroupName", "normalGroupName", "residentialNodeName"];
 const BIND_MODES = ["auto", "always", "off"];
