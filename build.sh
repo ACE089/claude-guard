@@ -26,7 +26,7 @@ mkdir -p "$BUILD_APP/Contents/Resources/ui"
 cp -X "$ROOT_DIR/engine/"*.mjs "$BUILD_APP/Contents/Resources/engine/"
 cp -X "$ROOT_DIR/engine/data/mainland-ipv4.txt" "$BUILD_APP/Contents/Resources/engine/data/"
 cp -X "$ROOT_DIR/engine/data/LICENSE" "$BUILD_APP/Contents/Resources/engine/data/"
-cp -X "$ROOT_DIR/ui/"{index.html,locale.js,app.js,styles.css} "$BUILD_APP/Contents/Resources/ui/"
+cp -X "$ROOT_DIR/ui/"{index.html,static-messages.js,dynamic-messages.js,engine-messages.js,locale.js,app.js,styles.css} "$BUILD_APP/Contents/Resources/ui/"
 cp -X "$ROOT_DIR/macos/ClaudeGuard.icns" "$BUILD_APP/Contents/Resources/ClaudeGuard.icns"
 
 cat > "$BUILD_APP/Contents/Info.plist" << EOF

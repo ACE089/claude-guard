@@ -73,7 +73,7 @@
       <div class="notice-banner hidden" id="driftBanner">
         <span class="dot dot-amber"></span>
         <span class="notice-text"><strong>宿主机 Clash 规则漂移</strong> · <span id="driftBannerText"></span></span>
-        <button type="button" class="notice-link" data-jump="rules">查看规则 &rsaquo;</button>
+        <button type="button" class="notice-link" data-jump="rules">查看规则 ›</button>
       </div>
       <div class="notice-banner hidden" id="pendingBanner">
         <span class="dot dot-amber"></span>
@@ -170,9 +170,9 @@
 
           <!-- Ultra-subtle Quick Links -->
           <div class="launch-links">
-            <button type="button" class="launch-link-btn" data-jump="route">查看路由拓扑 &rsaquo;</button>
-            <span class="launch-link-sep">&middot;</span>
-            <button type="button" class="launch-link-btn" data-jump="diagnose">快速安全体检 &rsaquo;</button>
+            <button type="button" class="launch-link-btn" data-jump="route">查看路由拓扑 ›</button>
+            <span class="launch-link-sep">·</span>
+            <button type="button" class="launch-link-btn" data-jump="diagnose">快速安全体检 ›</button>
           </div>
         </div>
       </section>
@@ -230,7 +230,7 @@
                 <span class="center-name">守卫网关</span>
               </div>
               <div class="center-addr" id="gatewayAddr">127.0.0.1:-</div>
-              <button type="button" class="center-pill" id="btnToggleStrictCenter" title="点击切换严格白名单 / 兼容模式">严格白名单 &rsaquo;</button>
+              <button type="button" class="center-pill" id="btnToggleStrictCenter" title="点击切换严格白名单 / 兼容模式">严格白名单 ›</button>
             </div>
 
             <div class="flow-connector">
@@ -284,8 +284,8 @@
               <span class="card-title">最近决策</span>
             </div>
             <div class="card-bar-right">
-              <button type="button" class="link-btn" data-jump="diagnose">安全体检 &rsaquo;</button>
-              <button type="button" class="link-btn" data-jump="logs">全部日志 &rsaquo;</button>
+              <button type="button" class="link-btn" data-jump="diagnose">安全体检 ›</button>
+              <button type="button" class="link-btn" data-jump="logs">全部日志 ›</button>
             </div>
           </div>
           <ul class="trace-list" id="latestTraceList">
@@ -500,6 +500,21 @@
         <div class="inline-feedback hidden mb-12" id="configStatusNotice" role="status"></div>
         <div class="inline-feedback hidden mb-12" id="settingsFeedback" role="status"></div>
 
+        <div class="settings-section">
+          <div class="card card-flush">
+            <div class="setting-row">
+              <label for="uiLanguage" class="row-label">界面语言</label>
+              <select class="field-select" id="uiLanguage">
+                <option value="system">跟随系统</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="en">English</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
         <!-- Section 1: Proxy Core & Nodes -->
         <div class="settings-section">
           <div class="settings-section-title">代理核心与节点</div>
@@ -510,7 +525,7 @@
                 <span class="help-tip" title="按步骤选择代理来源、出口节点和网络模式，并在保存前验证出口">?</span>
               </div>
               <div class="setting-right">
-                <button type="button" class="btn-subtle btn-sm" id="btnOpenSetup" data-i18n="openWizard">打开向导</button>
+                <button type="button" class="btn-subtle btn-sm" id="btnOpenSetup">打开向导</button>
               </div>
             </div>
 
@@ -723,71 +738,71 @@
 
   <dialog class="setup-dialog" id="setupDialog" aria-labelledby="setupTitle">
     <div class="setup-head">
-      <h2 class="setup-title" id="setupTitle" data-i18n="wizardTitle">出口向导</h2>
+      <h2 class="setup-title" id="setupTitle">出口向导</h2>
       <div class="setup-route" id="setupRoute" aria-live="polite"></div>
     </div>
     <div class="setup-body">
       <div class="setup-checks" id="setupChecks">
-        <span class="chip chip-neutral" id="setupKernelChip" data-i18n="kernelDetecting">内核检测中</span>
-        <button type="button" class="btn-subtle btn-xs hidden" id="btnSetupInstallKernel" data-i18n="installKernel">下载内置内核</button>
+        <span class="chip chip-neutral" id="setupKernelChip">内核检测中</span>
+        <button type="button" class="btn-subtle btn-xs hidden" id="btnSetupInstallKernel">下载内置内核</button>
         <span class="chip chip-neutral" data-app="claudeCode">Claude Code</span>
         <span class="chip chip-neutral" data-app="claudeDesktop">Claude Desktop</span>
         <span class="chip chip-neutral" data-app="edge">Edge</span>
         <span class="chip chip-neutral" data-app="chrome">Chrome</span>
         <span class="chip chip-neutral" data-app="helm">Helm</span>
-        <button type="button" class="btn-subtle btn-xs" id="btnSetupRescan" data-i18n="rescan">重新检测</button>
+        <button type="button" class="btn-subtle btn-xs" id="btnSetupRescan">重新检测</button>
       </div>
 
       <label class="setup-field">
-        <span class="setup-label" data-i18n="sourceLabel">代理来源</span>
+        <span class="setup-label">代理来源</span>
         <select class="field-select" id="setupSource"></select>
       </label>
 
       <div class="setup-input hidden" id="setupYamlBox">
         <label class="setup-field">
-          <span class="setup-label" data-i18n="yamlFile">YAML 文件</span>
+          <span class="setup-label">YAML 文件</span>
           <input class="field-input setup-file" id="setupFile" type="file" accept=".yaml,.yml,text/yaml,text/plain" />
         </label>
       </div>
 
       <div class="setup-input hidden" id="setupEndpointBox">
         <label class="setup-field">
-          <span class="setup-label" data-i18n="typeLabel">类型</span>
+          <span class="setup-label">类型</span>
           <select class="field-select" id="setupEndpointType">
             <option value="http">HTTP</option>
             <option value="socks5">SOCKS5</option>
           </select>
         </label>
         <label class="setup-field" id="setupHostField">
-          <span class="setup-label" data-i18n="hostLabel">地址</span>
+          <span class="setup-label">地址</span>
           <input class="field-input" id="setupHost" type="text" autocomplete="off" spellcheck="false" placeholder="proxy.example.com" />
         </label>
         <label class="setup-field">
-          <span class="setup-label" data-i18n="portLabel">端口</span>
+          <span class="setup-label">端口</span>
           <input class="field-input setup-port" id="setupPort" type="text" inputmode="numeric" autocomplete="off" placeholder="7890" />
         </label>
-        <button type="button" class="btn-subtle btn-sm" id="btnSetupPreview" data-i18n="readNodes">读取</button>
+        <button type="button" class="btn-subtle btn-sm" id="btnSetupPreview">读取</button>
       </div>
 
       <label class="setup-field">
-        <span class="setup-label" data-i18n="exitNode">出口节点</span>
+        <span class="setup-label">出口节点</span>
         <select class="field-select setup-node" id="setupNode"></select>
       </label>
 
       <div class="setup-field">
-        <span class="setup-label" data-i18n="topology">网络模式</span>
-        <div class="segmented" id="setupTopology" role="group" aria-label="网络模式" data-i18n-aria-label="topology">
-          <button type="button" class="seg-btn active" data-value="single" data-i18n="topologyPlain">普通代理</button>
-          <button type="button" class="seg-btn" data-value="chain" data-i18n="topologyChain">链式代理</button>
+        <span class="setup-label">网络模式</span>
+        <div class="segmented" id="setupTopology" role="group" aria-label="网络模式">
+          <button type="button" class="seg-btn active" data-value="single">普通代理</button>
+          <button type="button" class="seg-btn" data-value="chain">链式代理</button>
         </div>
       </div>
       <div class="setup-hint" id="setupTopologyHint"></div>
 
       <div class="setup-field">
-        <span class="setup-label" data-i18n="exitPolicy">出口策略</span>
-        <div class="segmented" id="setupExitMode" role="group" aria-label="出口策略" data-i18n-aria-label="exitPolicy">
-          <button type="button" class="seg-btn active" data-value="static" data-i18n="exitStatic">静态 IP 锚定</button>
-          <button type="button" class="seg-btn" data-value="dynamic" data-i18n="exitDynamic">动态非大陆</button>
+        <span class="setup-label">出口策略</span>
+        <div class="segmented" id="setupExitMode" role="group" aria-label="出口策略">
+          <button type="button" class="seg-btn active" data-value="static">静态 IP 锚定</button>
+          <button type="button" class="seg-btn" data-value="dynamic">动态非大陆</button>
         </div>
       </div>
 
@@ -795,15 +810,15 @@
         <div class="setup-hint" id="setupAnchorHint"></div>
         <label class="setup-field">
           <input type="checkbox" id="setupRebindAnchor" />
-          <span data-i18n="rebindAnchorConfirm">确认验证通过后更新静态出口锚点</span>
+          <span>确认验证通过后更新静态出口锚点</span>
         </label>
       </div>
 
       <div class="inline-feedback hidden" id="setupFeedback" role="status"></div>
     </div>
     <div class="setup-actions">
-      <button type="button" class="btn-subtle" id="btnSetupCancel" data-i18n="cancel">取消</button>
-      <button type="button" class="btn-primary" id="btnSetupApply" data-i18n="applyLabel">验证并保存</button>
+      <button type="button" class="btn-subtle" id="btnSetupCancel">取消</button>
+      <button type="button" class="btn-primary" id="btnSetupApply">验证并保存</button>
     </div>
   </dialog>
 
@@ -823,6 +838,9 @@
   <!-- Floating Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="/static-messages.js"></script>
+  <script src="/dynamic-messages.js"></script>
+  <script src="/engine-messages.js"></script>
   <script src="/locale.js"></script>
   <script src="/app.js"></script>
 </body>

@@ -1,148 +1,103 @@
 (function () {
-  var zh = {
-    openWizard: "打开向导",
-    wizardTitle: "出口向导",
-    installKernel: "下载内置内核",
-    rescan: "重新检测",
-    sourceLabel: "代理来源",
-    yamlFile: "YAML 文件",
-    typeLabel: "类型",
-    hostLabel: "地址",
-    portLabel: "端口",
-    readNodes: "读取",
-    exitNode: "出口节点",
-    topology: "网络模式",
-    topologyPlain: "普通代理",
-    topologyChain: "链式代理",
-    exitPolicy: "出口策略",
-    exitStatic: "静态 IP 锚定",
-    exitDynamic: "动态非大陆",
-    cancel: "取消",
-    applyLabel: "验证并保存",
-    applyBusy: "验证中...",
-    kernelDetecting: "内核检测中",
-    kernelReady: "Mihomo 内核就绪",
-    kernelNotReady: "Mihomo 内核未就绪",
-    appInstalled: "{name} 已安装",
-    appMissing: "{name} 未安装",
-    sourceYaml: "本地 YAML 文件",
-    sourceManual: "手动代理",
-    sourceLocal: "本机代理服务",
-    chooseSource: "请选择来源",
-    chooseSourceFirst: "请先选择来源",
-    chooseNode: "请选择出口节点",
-    sourceNodes: "{name}（{count} 节点）",
-    kindResidential: "住宅",
-    kindChained: "链式",
-    kindDatacenter: "机房",
-    kindOther: "节点",
-    hintForcedSingle: "手动或本机代理没有中转节点，只能使用普通代理。",
-    hintNeedRelay: "链式代理需要来源里还有另一个不依赖前置代理的中转节点。",
-    hintDialer: "所选节点依赖前置代理，不能作为普通代理出口，请改用链式代理或换一个节点。",
-    hintChain: "流量先经中转节点，再到出口节点。",
-    notSelected: "未选择",
-    routeSingle: "来源 {source} → 出口 {exit}",
-    routeChain: "来源 {source} → 中转 → 出口 {exit}",
-    tooLarge: "导入内容超过 {kb} KB 上限，请精简后重试",
-    reading: "正在读取节点...",
-    readOk: "读取到 {count} 个可用节点，请选择出口节点",
-    readFailed: "读取失败",
-    applying: "正在启动核心并验证出口，请稍候...",
-    saved: "已保存，出口验证通过",
-    savedPaused: "已保存（当前处于手动暂停，恢复后将启用出口）",
-    applyFailed: "验证失败，已保留原配置",
-    rebindAnchorHint: "当前已锚定静态出口（{anchor}）。切换出口并通过双源验证后，将改绑为新出口的 IP 与国家；若验证失败将保留原配置。",
-    rebindAnchorConfirm: "确认验证通过后更新静态出口锚点",
-    fileFailed: "文件读取失败，请重新选择 YAML 文件",
-    detecting: "检测中...",
-    downloading: "下载中...",
-    kernelInstalling: "正在下载并校验内置 Mihomo 内核...",
-    kernelInstalled: "内置内核安装成功",
-    kernelFailed: "内核下载失败：{detail}",
-    networkError: "网络错误",
-    launchedBrowser: "已启动隔离 {browser}（{language} · TZ={timezone}）",
-    launchFailed: "启动失败"
-  };
-
-  var en = {
-    openWizard: "Open wizard",
-    wizardTitle: "Exit wizard",
-    installKernel: "Download bundled kernel",
-    rescan: "Detect again",
-    sourceLabel: "Proxy source",
-    yamlFile: "YAML file",
-    typeLabel: "Type",
-    hostLabel: "Address",
-    portLabel: "Port",
-    readNodes: "Read",
-    exitNode: "Exit node",
-    topology: "Network mode",
-    topologyPlain: "Ordinary proxy",
-    topologyChain: "Chained proxy",
-    exitPolicy: "Exit policy",
-    exitStatic: "Static IP anchor",
-    exitDynamic: "Dynamic, non-mainland",
-    cancel: "Cancel",
-    applyLabel: "Verify and save",
-    applyBusy: "Verifying...",
-    kernelDetecting: "Checking kernel",
-    kernelReady: "Mihomo kernel ready",
-    kernelNotReady: "Mihomo kernel not ready",
-    appInstalled: "{name} installed",
-    appMissing: "{name} not installed",
-    sourceYaml: "Local YAML file",
-    sourceManual: "Manual proxy",
-    sourceLocal: "Local proxy service",
-    chooseSource: "Choose a source",
-    chooseSourceFirst: "Choose a source first",
-    chooseNode: "Choose an exit node",
-    sourceNodes: "{name} ({count} nodes)",
-    kindResidential: "Residential",
-    kindChained: "Chained",
-    kindDatacenter: "Datacenter",
-    kindOther: "Node",
-    hintForcedSingle: "Manual and local proxies have no relay node, so only the ordinary proxy mode is available.",
-    hintNeedRelay: "A chained proxy needs another relay node in the source that does not depend on a front proxy.",
-    hintDialer: "The selected node depends on a front proxy and cannot be an ordinary exit. Use the chained mode or pick another node.",
-    hintChain: "Traffic goes through the relay node first, then the exit node.",
-    notSelected: "none",
-    routeSingle: "Source {source} → exit {exit}",
-    routeChain: "Source {source} → relay → exit {exit}",
-    tooLarge: "The imported content is larger than the {kb} KB limit. Please trim it and try again.",
-    reading: "Reading nodes...",
-    readOk: "Found {count} usable nodes. Choose an exit node.",
-    readFailed: "Could not read the nodes",
-    applying: "Starting the core and verifying the exit. Please wait...",
-    saved: "Saved. The exit was verified.",
-    savedPaused: "Saved (currently paused; exit will activate after resume).",
-    applyFailed: "Verification failed. The previous configuration was kept.",
-    rebindAnchorHint: "Current static exit anchor ({anchor}). After switching and passing dual-source verification, the anchor will be updated to the new exit IP and country; if verification fails, the previous configuration is kept.",
-    rebindAnchorConfirm: "Confirm updating the static exit anchor after verification",
-    fileFailed: "The file could not be read. Choose the YAML file again.",
-    detecting: "Detecting...",
-    downloading: "Downloading...",
-    kernelInstalling: "Downloading and verifying the bundled Mihomo kernel...",
-    kernelInstalled: "The bundled kernel is installed",
-    kernelFailed: "Kernel download failed: {detail}",
-    networkError: "network error",
-    launchedBrowser: "Started isolated {browser} ({language} · TZ={timezone})",
-    launchFailed: "Launch failed"
-  };
+  "use strict";
+  const storageKey = "cg_ui_language";
+  const languages = ["en", "ja", "ko"];
+  const choices = ["system", "zh-CN", ...languages];
+  const messages = new Map(Object.entries({
+    ...globalThis.GuardEngineMessages,
+    ...globalThis.GuardDynamicMessages,
+    ...globalThis.GuardStaticMessages,
+  }));
+  let choice = "system";
+  try {
+    const saved = globalThis.localStorage?.getItem(storageKey);
+    if (choices.includes(saved)) choice = saved;
+  } catch { /* Storage can be disabled. */ }
 
   function language(tag) {
-    var value = String(tag === undefined ? (globalThis.navigator && globalThis.navigator.language) || "" : tag).toLowerCase();
-    return value === "en" || value.indexOf("en-") === 0 ? "en" : "zh-CN";
+    if (tag === undefined && choice !== "system") return choice;
+    const base = String(tag ?? globalThis.navigator?.language ?? "").trim().toLowerCase().split(/[-_]/)[0];
+    return languages.includes(base) ? base : "zh-CN";
   }
 
-  function t(key, values, tag) {
-    var template = (language(tag) === "en" ? en[key] : undefined);
-    if (template === undefined) template = zh[key];
-    if (template === undefined) return key;
-    var map = values || {};
-    return template.replace(/\{(\w+)\}/g, function (match, name) {
-      return Object.prototype.hasOwnProperty.call(map, name) ? String(map[name]) : match;
+  const placeholder = /\{(\w+)\}/g;
+  function msg(source, values, tag) {
+    const index = languages.indexOf(language(tag));
+    const text = index < 0 ? source : messages.get(source)?.[index] ?? source;
+    if (!values) return text;
+    return text.replace(placeholder, (match, name) =>
+      Object.hasOwn(values, name) ? String(values[name]) : match);
+  }
+
+  // Match only complete first-party engine messages. Delimiters are literal strings,
+  // so arbitrary diagnostic data never becomes a regular expression or HTML.
+  const engine = globalThis.GuardEngineMessages || {};
+  const patterns = Object.keys(engine).filter(source => source.includes("{"))
+    .map(source => ({ source, parts: source.split(placeholder) }))
+    .sort((a, b) => b.parts[0].length - a.parts[0].length);
+
+  function detail(text) {
+    if (!text || typeof text !== "string" || language() === "zh-CN") return text;
+    if (messages.has(text)) return msg(text);
+    next: for (const {source, parts} of patterns) {
+      if (!text.startsWith(parts[0]) || !text.endsWith(parts.at(-1))) continue;
+      const values = Object.create(null);
+      let start = parts[0].length;
+      for (let i = 1; i < parts.length; i += 2) {
+        const delimiter = parts[i + 1];
+        const end = i + 2 === parts.length ? text.length - delimiter.length : text.indexOf(delimiter, start);
+        if (end < start) continue next;
+        values[parts[i]] = text.slice(start, end);
+        start = end + delimiter.length;
+      }
+      if (start === text.length) return msg(source, values);
+    }
+    return text;
+  }
+
+  const bindings = [];
+  function remember(node, source, write) {
+    const trimmed = source.trim();
+    if (!messages.has(trimmed)) return;
+    bindings.push(() => {
+      if (node.isConnected) write(source.replace(trimmed, () => msg(trimmed)));
     });
   }
 
-  globalThis.GuardLocale = { language: language, t: t, catalogs: { "zh-CN": zh, en: en } };
+  function apply() {
+    if (typeof document === "undefined") return;
+    const lang = language();
+    document.documentElement.lang = lang;
+    document.getElementById("uiLanguage").value = choice;
+    bindings.forEach(update => update());
+    globalThis.webkit?.messageHandlers?.guardLanguage?.postMessage({ preference: choice, language: lang });
+    window.dispatchEvent(new Event("guardlanguagechange"));
+  }
+
+  function setPreference(value) {
+    if (!choices.includes(value) || choice === value) return;
+    choice = value;
+    try { globalThis.localStorage?.setItem(storageKey, value); } catch { /* Keep the in-memory choice. */ }
+    apply();
+  }
+
+  globalThis.GuardLocale = { language, msg, detail, preference: () => choice, setPreference };
+
+  if (typeof document !== "undefined") {
+    // Capture authored copy exactly once, before app.js renders any runtime data.
+    const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.parentElement.closest("script,style,textarea,code,pre")) {
+        remember(node, node.data, value => { node.data = value; });
+      }
+    }
+    for (const name of ["title", "aria-label", "placeholder", "alt"]) {
+      for (const el of document.querySelectorAll("[" + name + "]")) {
+        remember(el, el.getAttribute(name), value => el.setAttribute(name, value));
+      }
+    }
+    document.getElementById("uiLanguage").addEventListener("change", event => setPreference(event.target.value));
+    window.addEventListener("languagechange", () => { if (choice === "system") apply(); });
+    apply();
+  }
 })();

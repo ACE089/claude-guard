@@ -12,9 +12,7 @@ let lastAuditKey = "";
 let lastDiagnoseKey = "";
 let lastChainDomainsKey = "";
 
-function L(key, values) {
-  return globalThis.GuardLocale.t(key, values);
-}
+const { msg, detail: engineText, language } = globalThis.GuardLocale;
 
 function readStoredChoice(key, allowed, fallback) {
   try {
@@ -66,13 +64,13 @@ function formatTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString();
+  return d.toLocaleTimeString(language());
 }
 
-function showToast(msg, kind = "default") {
+function showToast(feedbackText, kind = "default") {
   const el = $("toast");
   if (!el) return;
-  el.textContent = msg;
+  el.textContent = feedbackText;
   el.className = `toast ${kind === "ok" ? "is-ok" : kind === "error" ? "is-error" : ""}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -80,26 +78,26 @@ function showToast(msg, kind = "default") {
   }, 2800);
 }
 
-function showInlineFeedback(id, kind, msg) {
+function showInlineFeedback(id, kind, feedbackText) {
   const el = $(id);
   if (!el) return;
-  if (!msg) {
+  if (!feedbackText) {
     el.classList.add("hidden");
     return;
   }
   el.className = `inline-feedback ${kind === "ok" ? "is-ok" : kind === "error" ? "is-error" : "is-info"}`;
-  el.textContent = msg;
+  el.textContent = feedbackText;
 }
 
-function showLaunchFeedback(kind, msg) {
+function showLaunchFeedback(kind, feedbackText) {
   const el = $("quickLaunchFeedback");
   if (!el) return;
-  if (!msg) {
+  if (!feedbackText) {
     el.classList.add("hidden");
     return;
   }
   el.className = `launch-feedback ${kind === "ok" ? "is-ok" : kind === "error" ? "is-error" : "is-info"}`;
-  el.textContent = msg;
+  el.textContent = feedbackText;
 }
 
 async function copyText(text) {
@@ -125,7 +123,7 @@ async function copyText(text) {
   }
 }
 
-function confirmAction({ title, message, okText = "确认" }) {
+function confirmAction({ title, message, okText = msg("确认") }) {
   const dialog = $("confirmDialog");
   if (dialog.open) return Promise.resolve(false);
   $("confirmTitle").textContent = title;
@@ -153,7 +151,7 @@ async function apiGet(url) {
       return { ok: false, error: `HTTP ${r.status}` };
     }
   } catch (e) {
-    return { ok: false, error: e?.message || "网络请求失败" };
+    return { ok: false, error: e?.message || msg("网络请求失败") };
   }
 }
 
@@ -174,7 +172,7 @@ async function apiPost(url, data = {}) {
       return { ok: false, error: `HTTP ${r.status}` };
     }
   } catch (e) {
-    return { ok: false, error: e?.message || "网络请求失败" };
+    return { ok: false, error: e?.message || msg("网络请求失败") };
   }
 }
 
@@ -201,7 +199,7 @@ function switchTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((el) => {
     el.classList.toggle("active", el.id === `tab-${tab}`);
   });
-  $("pageTitle").textContent = TAB_TITLE_MAP[tab];
+  $("pageTitle").textContent = msg(TAB_TITLE_MAP[tab]);
   if (tab === "settings" && !proxySourcesCache) {
     loadProxySources();
   }
@@ -224,26 +222,26 @@ function renderLaunchpad(state) {
   if (config.manualPaused) {
     pill.className = "launch-status-pill is-blocked";
     dot.className = "dot dot-red";
-    text.textContent = "已紧急暂停 · 点击查看路由";
+    text.textContent = msg("已紧急暂停 · 点击查看路由");
   } else if (gate.open) {
     const ip = exitLease.obs?.ip || "-";
     const country = exitLease.obs?.country || "-";
     const lease = exitLease.leaseRemainingSec ?? 0;
     pill.className = "launch-status-pill is-open";
     dot.className = "dot dot-green";
-    text.textContent = `保护中 · ${country} ${ip} · 租约 ${lease}s`;
+    text.textContent = msg("保护中 · {country} {ip} · 租约 {lease}s", { country, ip, lease });
   } else if (exitLease.probing || !state) {
     pill.className = "launch-status-pill is-pending";
     dot.className = "dot dot-amber";
-    text.textContent = "正在校验出口与安全租约...";
+    text.textContent = msg("正在校验出口与安全租约...");
   } else {
     const configBlocked = String(gate.code || "").startsWith("config_");
-    const shortReason = configBlocked ? String(gate.reason || "配置异常") : String(gate.reason || "等待验证").split("：")[0];
+    const shortReason = configBlocked ? String(engineText(gate.reason) || msg("配置异常")) : String(engineText(gate.reason) || msg("等待验证")).split(/[:：]/)[0];
     pill.className = "launch-status-pill is-blocked";
     dot.className = "dot dot-red";
-    text.textContent = `Fail-Closed 阻断 · ${shortReason}`;
+    text.textContent = msg("Fail-Closed 阻断 · {shortReason}", { shortReason });
   }
-  pill.title = gate.reason || exitLease.verdict?.reason || "点击查看路由拓扑";
+  pill.title = engineText(gate.reason) || engineText(exitLease.verdict?.reason) || msg("点击查看路由拓扑");
 
   // Target selector segmented state
   $("launchTargetSeg").querySelectorAll(".launch-seg-btn").forEach((btn) => {
@@ -276,23 +274,23 @@ function renderLaunchpad(state) {
   const targetPill = $("launchTargetPill");
   if (selectedLaunchTarget === "cli") {
     nameEl.textContent = "Claude Code CLI";
-    targetPill.textContent = state ? (!cliOk ? "未安装" : gate.open ? "已就绪" : "已阻断") : "检测中";
+    targetPill.textContent = state ? (!cliOk ? msg("未安装") : gate.open ? msg("已就绪") : msg("已阻断")) : msg("检测中");
     targetPill.className = `status-pill ${state ? (cliOk && gate.open ? "ok" : "warn") : ""}`;
   } else if (selectedLaunchTarget === "browser") {
-    nameEl.textContent = "隔离浏览器";
-    targetPill.textContent = "推荐";
+    nameEl.textContent = msg("隔离浏览器");
+    targetPill.textContent = msg("推荐");
     targetPill.className = "status-pill ok";
   } else {
     nameEl.textContent = "Claude Desktop";
-    targetPill.textContent = state ? (deskRunning ? "运行中" : deskInstalled ? "已安装" : "未安装") : "检测中";
+    targetPill.textContent = state ? (deskRunning ? msg("运行中") : deskInstalled ? msg("已安装") : msg("未安装")) : msg("检测中");
     targetPill.className = `status-pill ${state ? (deskRunning ? "info" : deskInstalled ? "ok" : "") : ""}`;
     $("launchDesktopStatusText").textContent = !state
-      ? "检测中"
+      ? msg("检测中")
       : deskRunning
-        ? `运行中 · 强制 ${gwPort} 网关`
+        ? msg("运行中 · 强制 {gwPort} 网关", { gwPort })
         : deskInstalled
-          ? `已安装 · 强制 ${gwPort} 网关`
-          : "未安装 Claude.app";
+          ? msg("已安装 · 强制 {gwPort} 网关", { gwPort })
+          : msg("未安装 Claude.app");
   }
 
   // Workdir sync without clobbering active typing
@@ -307,33 +305,33 @@ function renderLaunchpad(state) {
 
   if (config.manualPaused) {
     btn.dataset.action = "resume";
-    btn.textContent = "恢复放行";
+    btn.textContent = msg("恢复放行");
     btn.className = "launch-primary-btn is-resume";
     btn.disabled = false;
   } else if (!gate.open && (exitLease.probing || !state)) {
     btn.dataset.action = "probing";
-    btn.textContent = "校验中...";
+    btn.textContent = msg("校验中...");
     btn.className = "launch-primary-btn";
     btn.disabled = true;
   } else if (!gate.open) {
     const needsExit = gate.code === "exit_not_selected";
     btn.dataset.action = needsExit ? "select-exit" : "route";
-    btn.textContent = needsExit ? "选择出口节点" : "查看路由";
+    btn.textContent = needsExit ? msg("选择出口节点") : msg("查看路由");
     btn.className = "launch-primary-btn is-guarded";
     btn.disabled = false;
   } else if (selectedLaunchTarget === "cli") {
     btn.dataset.action = "cli";
-    btn.textContent = "启动 Claude Code";
+    btn.textContent = msg("启动 Claude Code");
     btn.className = "launch-primary-btn";
     btn.disabled = false;
   } else if (selectedLaunchTarget === "browser") {
     btn.dataset.action = "browser";
-    btn.textContent = "启动隔离浏览器";
+    btn.textContent = msg("启动隔离浏览器");
     btn.className = "launch-primary-btn";
     btn.disabled = false;
   } else {
     btn.dataset.action = "desktop";
-    btn.textContent = deskInstalled ? "启动 Desktop" : "未安装";
+    btn.textContent = deskInstalled ? msg("启动 Desktop") : msg("未安装");
     btn.className = "launch-primary-btn";
     btn.disabled = !deskInstalled;
   }
@@ -358,20 +356,20 @@ function renderPassiveHealth(state) {
   if (tun?.active || core.tunActive) {
     const bypassed = Boolean(core.ifaceBindActive && core.physicalInterface);
     tunEl.textContent = bypassed
-      ? `已绕过 (${core.physicalInterface})`
-      : `运行中 (${tun?.iface || "utun"})`;
+      ? msg("已绕过 ({physicalInterface})", { physicalInterface: core.physicalInterface })
+      : msg("运行中 ({value})", { value: tun?.iface || "utun" });
     tunEl.className = `health-v ${bypassed ? "is-ok" : "is-warn"}`;
-    tunEl.title = tun?.reason || core.ifaceBindReason || "";
+    tunEl.title = engineText(tun?.reason) || engineText(core.ifaceBindReason) || "";
   } else if (tun?.partial || core.tunPartial) {
-    tunEl.textContent = `VPN 兼容 (${tun?.iface || "utun"})`;
+    tunEl.textContent = msg("VPN 兼容 ({value})", { value: tun?.iface || "utun" });
     tunEl.className = "health-v is-ok";
-    tunEl.title = tun?.reason || "";
+    tunEl.title = engineText(tun?.reason) || "";
   } else if (tun) {
-    tunEl.textContent = "未开启";
+    tunEl.textContent = msg("未开启");
     tunEl.className = "health-v is-ok";
-    tunEl.title = tun.reason || "";
+    tunEl.title = engineText(tun.reason) || "";
   } else {
-    tunEl.textContent = "待检测";
+    tunEl.textContent = msg("待检测");
     tunEl.className = "health-v";
   }
 
@@ -379,16 +377,16 @@ function renderPassiveHealth(state) {
   const udpEl = $("healthUdpVal");
   const udp = health.udpLeaks;
   if (!udp) {
-    udpEl.textContent = "待检测";
+    udpEl.textContent = msg("待检测");
     udpEl.className = "health-v";
   } else if (udp.stunDetected) {
-    udpEl.textContent = "检测到 STUN UDP";
+    udpEl.textContent = msg("检测到 STUN UDP");
     udpEl.className = "health-v is-fail";
   } else if (udp.udpDetected) {
-    udpEl.textContent = "有常规 UDP · 无 STUN";
+    udpEl.textContent = msg("有常规 UDP · 无 STUN");
     udpEl.className = "health-v is-warn";
   } else {
-    udpEl.textContent = "无 STUN 泄露";
+    udpEl.textContent = msg("无 STUN 泄露");
     udpEl.className = "health-v is-ok";
   }
 
@@ -397,16 +395,16 @@ function renderPassiveHealth(state) {
   const desk = health.desktop;
   if (!desk) {
     const inst = state.claudeInstalled?.claudeDesktop;
-    deskEl.textContent = inst ? "已安装" : "未安装";
+    deskEl.textContent = inst ? msg("已安装") : msg("未安装");
     deskEl.className = "health-v";
   } else if (!desk.installed) {
-    deskEl.textContent = "未安装";
+    deskEl.textContent = msg("未安装");
     deskEl.className = "health-v is-ok";
   } else if (desk.running) {
-    deskEl.textContent = desk.hasSafeStorage ? "运行中 · 已登录" : "运行中";
+    deskEl.textContent = desk.hasSafeStorage ? msg("运行中 · 已登录") : msg("运行中");
     deskEl.className = "health-v is-warn";
   } else {
-    deskEl.textContent = desk.hasSafeStorage ? "未运行 · 有本机存储" : "已安装 · 未运行";
+    deskEl.textContent = desk.hasSafeStorage ? msg("未运行 · 有本机存储") : msg("已安装 · 未运行");
     deskEl.className = "health-v";
   }
 
@@ -415,23 +413,23 @@ function renderPassiveHealth(state) {
   const ker = health.kernel;
   if (ker?.ready) {
     const srcMap = {
-      bundled: "内置",
+      bundled: msg("内置"),
       "clash-verge": "Clash Verge",
       "clash-verge-alpha": "Clash Verge",
-      env: "自定义",
+      env: msg("自定义"),
       homebrew: "Homebrew",
-      system: "系统"
+      system: msg("系统")
     };
-    const srcLabel = srcMap[ker.source] || ker.source || "就绪";
+    const srcLabel = srcMap[ker.source] || ker.source || msg("就绪");
     const verShort = (ker.version || "").replace(/^Mihomo\s+Meta\s+/i, "").split(/\s+/)[0] || "";
-    kerEl.textContent = verShort ? `${verShort} · ${srcLabel}` : `已就绪 · ${srcLabel}`;
+    kerEl.textContent = verShort ? `${verShort} · ${srcLabel}` : msg("已就绪 · {srcLabel}", { srcLabel });
     kerEl.className = "health-v is-ok";
     kerEl.title = ker.path || "";
   } else if (core.online) {
-    kerEl.textContent = `${core.version || "在线"} · ${core.kernelSource || "独立核心"}`;
+    kerEl.textContent = `${core.version || msg("在线")} · ${core.kernelSource || msg("独立核心")}`;
     kerEl.className = "health-v is-ok";
   } else {
-    kerEl.textContent = ker?.error ? "未就绪" : "待检测";
+    kerEl.textContent = ker?.error ? msg("未就绪") : msg("待检测");
     kerEl.className = ker && !ker.ready ? "health-v is-fail" : "health-v";
   }
 }
@@ -459,7 +457,7 @@ function renderAuditResult(audit, force = false) {
   const navDot = $("navDiagnoseDot");
 
   if (!audit || (!Array.isArray(audit.checks) && !audit.tiers)) {
-    badge.textContent = "待运行";
+    badge.textContent = msg("待运行");
     badge.className = "status-pill";
     navDot.classList.add("hidden");
     return;
@@ -475,16 +473,16 @@ function renderAuditResult(audit, force = false) {
   const latency = audit.latencyMs ? ` · ${audit.latencyMs}ms` : "";
 
   if (failCount > 0) {
-    badge.textContent = `${failCount} 项异常${warnCount ? ` · ${warnCount} 提醒` : ""}${latency}`;
+    badge.textContent = msg("{failCount} 项异常{value}{latency}", { failCount, value: warnCount ? msg(" · {warnCount} 提醒", { warnCount }) : "", latency });
     badge.className = "status-pill fail";
     navDot.classList.remove("hidden", "is-warn");
   } else if (tiers.actionable.length > 0) {
-    badge.textContent = `${tiers.actionable.length} 项需处理${latency}`;
+    badge.textContent = msg("{count} 项需处理{latency}", { count: tiers.actionable.length, latency });
     badge.className = "status-pill warn";
     navDot.classList.remove("hidden");
     navDot.classList.add("is-warn");
   } else {
-    badge.textContent = `全部通过${latency}`;
+    badge.textContent = msg("全部通过{latency}", { latency });
     badge.className = "status-pill ok";
     navDot.classList.add("hidden");
   }
@@ -493,15 +491,15 @@ function renderAuditResult(audit, force = false) {
   const renderRow = (c) => {
     const st = ["pass", "warn", "fail", "info"].includes(c.status) ? c.status : "info";
     const actionBtn = c.action?.kind
-      ? `<button type="button" class="btn-subtle btn-xs" data-audit-action="${escapeHtml(c.action.kind)}">${escapeHtml(c.action.kind === "lock-webrtc" ? "前往浏览器设置" : c.action.label || "一键修复")}</button>`
+      ? `<button type="button" class="btn-subtle btn-xs" data-audit-action="${escapeHtml(c.action.kind)}">${escapeHtml(c.action.kind === "lock-webrtc" ? msg("前往浏览器设置") : engineText(c.action.label) || msg("一键修复"))}</button>`
       : "";
     return `
       <li class="tier-row">
         <div class="tier-row-main">
           <span class="audit-mark ${st}">${markChar(st)}</span>
           <div class="tier-row-text">
-            <span class="tier-row-name">${escapeHtml(c.name)}</span>
-            <span class="tier-row-detail">${escapeHtml(c.detail)}</span>
+            <span class="tier-row-name">${escapeHtml(engineText(c.name))}</span>
+            <span class="tier-row-detail">${escapeHtml(engineText(c.detail))}</span>
           </div>
         </div>
         ${actionBtn}
@@ -516,8 +514,8 @@ function renderAuditResult(audit, force = false) {
     parts.push(`
       <div class="tier-box tier-actionable ${warnOnly ? "is-warn-only" : ""}">
         <div class="tier-head">
-          <span>需处理（${tiers.actionable.length}）</span>
-          <span>支持一键修复</span>
+          <span>${escapeHtml(msg("需处理（{count}）", { count: tiers.actionable.length }))}</span>
+          <span>${escapeHtml(msg("支持一键修复"))}</span>
         </div>
         <ul class="tier-list">${tiers.actionable.map(renderRow).join("")}</ul>
       </div>
@@ -528,8 +526,8 @@ function renderAuditResult(audit, force = false) {
     parts.push(`
       <div class="tier-box tier-hardened">
         <div class="tier-head">
-          <span>已加固（${tiers.hardened.length}）</span>
-          <span>实测通过</span>
+          <span>${escapeHtml(msg("已加固（{count}）", { count: tiers.hardened.length }))}</span>
+          <span>${escapeHtml(msg("实测通过"))}</span>
         </div>
         <ul class="tier-list">${tiers.hardened.map(renderRow).join("")}</ul>
       </div>
@@ -540,8 +538,8 @@ function renderAuditResult(audit, force = false) {
     parts.push(`
       <div class="tier-box tier-boundary">
         <div class="tier-head">
-          <span>能力边界（${tiers.boundary.length}）</span>
-          <span>透明告知</span>
+          <span>${escapeHtml(msg("能力边界（{count}）", { count: tiers.boundary.length }))}</span>
+          <span>${escapeHtml(msg("透明告知"))}</span>
         </div>
         <ul class="tier-list">${tiers.boundary.map(renderRow).join("")}</ul>
       </div>
@@ -550,7 +548,7 @@ function renderAuditResult(audit, force = false) {
 
   container.innerHTML = parts.length
     ? parts.join("")
-    : `<div class="empty-compact">体检未返回检查项。</div>`;
+    : `<div class="empty-compact">${escapeHtml(msg("体检未返回检查项。"))}</div>`;
 
   container.querySelectorAll("[data-audit-action]").forEach((btn) => {
     btn.addEventListener("click", () => runAuditFixAction(btn.dataset.auditAction, btn));
@@ -565,9 +563,9 @@ async function runAuditFixAction(kind, btn) {
     target.focus();
     return;
   }
-  showInlineFeedback("auditActionFeedback", "info", "正在执行修复操作...");
-  await withBusyButton(btn, "处理中...", async () => {
-    let res = { ok: false, error: `未知操作：${kind}` };
+  showInlineFeedback("auditActionFeedback", "info", msg("正在执行修复操作..."));
+  await withBusyButton(btn, msg("处理中..."), async () => {
+    let res = { ok: false, error: msg("未知操作：{kind}", { kind }) };
     if (kind === "sync-core") {
       res = await apiPost("/api/core/sync");
     } else if (kind === "reanchor") {
@@ -579,21 +577,21 @@ async function runAuditFixAction(kind, btn) {
     if (res.ok) {
       const okMsgMap = {
         "sync-core": res.status === "paused_pending"
-          ? "快照已保存（当前处于手动暂停状态，恢复后将验证出口）。"
-          : "已验证出口并同步节点快照。",
-        reanchor: `已重新锚定出口：${res.ip || "-"} (${res.country || "-"})`,
-        "install-kernel": "已安装内置 Mihomo 内核。"
+          ? msg("快照已保存（当前处于手动暂停状态，恢复后将验证出口）。")
+          : msg("已验证出口并同步节点快照。"),
+        reanchor: msg("已重新锚定出口：{value} ({value2})", { value: res.ip || "-", value2: res.country || "-" }),
+        "install-kernel": msg("已安装内置 Mihomo 内核。")
       };
-      const msg = okMsgMap[kind] || "修复完成。";
-      showInlineFeedback("auditActionFeedback", "ok", msg);
-      showToast(msg, "ok");
+      const feedbackText = okMsgMap[kind] || msg("修复完成。");
+      showInlineFeedback("auditActionFeedback", "ok", feedbackText);
+      showToast(feedbackText, "ok");
       await fetchState();
       const freshAudit = await apiPost("/api/test/audit");
       if (freshAudit && (Array.isArray(freshAudit.checks) || freshAudit.tiers)) {
         renderAuditResult(freshAudit, true);
       }
     } else {
-      const err = res.error || "执行失败";
+      const err = engineText(res.error) || msg("执行失败");
       showInlineFeedback("auditActionFeedback", "error", err);
       showToast(err, "error");
     }
@@ -606,7 +604,7 @@ function renderDiagnoseResult(diag, force = false) {
   const badge = $("diagnoseMetaBadge");
 
   if (!diag || !Array.isArray(diag.layers)) {
-    badge.textContent = "待诊断";
+    badge.textContent = msg("待诊断");
     badge.className = "status-pill";
     return;
   }
@@ -626,24 +624,24 @@ function renderDiagnoseResult(diag, force = false) {
   if (diag.exitIp?.ip) metaParts.push(diag.exitIp.ip);
   if (diag.latencyMs) metaParts.push(`${diag.latencyMs}ms`);
   else if (diag.checkedAt) metaParts.push(formatTime(diag.checkedAt));
-  badge.textContent = metaParts.join(" · ") || "已完成";
+  badge.textContent = metaParts.join(" · ") || msg("已完成");
   badge.className = `status-pill ${!diag.blocker ? "ok" : blockerLayer?.status === "fail" ? "fail" : "warn"}`;
 
   // UA Control Experiment Strip
   const uv = diag.uaVerdict || {};
   const bStatus = uv.browserStatus ?? uv.browser;
   const cStatus = uv.cliStatus ?? uv.cli;
-  const bLabel = bStatus != null ? `${bStatus}${uv.browserChallenged ? " 挑战" : ""}` : "未测";
-  const cLabel = cStatus != null ? `${cStatus}${uv.cliChallenged ? " 挑战" : ""}` : "未测";
+  const bLabel = bStatus != null ? `${bStatus}${uv.browserChallenged ? msg(" 挑战") : ""}` : msg("未测");
+  const cLabel = cStatus != null ? `${cStatus}${uv.cliChallenged ? msg(" 挑战") : ""}` : msg("未测");
   const bPillCls = uv.browserChallenged ? "warn" : bStatus && bStatus < 400 ? "ok" : "";
   const cPillCls = uv.cliChallenged ? "warn" : cStatus && cStatus < 400 ? "ok" : "";
 
   const uaStripHtml = `
     <div class="ua-strip ${uv.uaDecidesResult ? "is-ua-blocker" : ""}">
       <div class="ua-compare">
-        <strong>UA 对照实验</strong>
+        <strong>${escapeHtml(msg("UA 对照实验"))}</strong>
         <span class="ua-box">
-          <span>浏览器 UA</span>
+          <span>${escapeHtml(msg("浏览器 UA"))}</span>
           <span class="status-pill ${bPillCls}">${escapeHtml(bLabel)}</span>
         </span>
         <span class="ua-vs">vs</span>
@@ -652,15 +650,15 @@ function renderDiagnoseResult(diag, force = false) {
           <span class="status-pill ${cPillCls}">${escapeHtml(cLabel)}</span>
         </span>
       </div>
-      <div class="ua-verdict-text">${escapeHtml(uv.summary || "已完成 UA 对照检测")}</div>
+      <div class="ua-verdict-text">${escapeHtml(engineText(uv.summary) || msg("已完成 UA 对照检测"))}</div>
     </div>
   `;
 
   const layerStatusText = (st) => {
-    if (st === "ok") return { label: "正常", cls: "ok" };
-    if (st === "warn") return { label: "提醒", cls: "warn" };
-    if (st === "fail") return { label: "阻断", cls: "fail" };
-    return { label: "未知", cls: "" };
+    if (st === "ok") return { label: msg("正常"), cls: "ok" };
+    if (st === "warn") return { label: msg("提醒"), cls: "warn" };
+    if (st === "fail") return { label: msg("阻断"), cls: "fail" };
+    return { label: msg("未知"), cls: "" };
   };
 
   const layersHtml = `
@@ -671,11 +669,11 @@ function renderDiagnoseResult(diag, force = false) {
         return `
           <div class="diag-layer-card ${cardCls}">
             <div class="diag-layer-top">
-              <span class="diag-layer-label">${escapeHtml(l.label || l.id)}</span>
+              <span class="diag-layer-label">${escapeHtml(engineText(l.label) || l.id)}</span>
               <span class="status-pill ${meta.cls}">${meta.label}</span>
             </div>
-            <div class="diag-layer-detail">${escapeHtml(l.detail || "-")}</div>
-            ${l.note ? `<div class="diag-layer-note">${escapeHtml(l.note)}</div>` : ""}
+            <div class="diag-layer-detail">${escapeHtml(engineText(l.detail) || "-")}</div>
+            ${engineText(l.note) ? `<div class="diag-layer-note">${escapeHtml(engineText(l.note))}</div>` : ""}
           </div>
         `;
       }).join("")}
@@ -686,16 +684,16 @@ function renderDiagnoseResult(diag, force = false) {
   const boundaryHtml = unverified.length
     ? `
       <details class="boundary-details">
-        <summary>诊断边界说明（未实测项 · ${unverified.length} 条）</summary>
-        <ul>${unverified.map((u) => `<li>${escapeHtml(u)}</li>`).join("")}</ul>
+        <summary>${escapeHtml(msg("诊断边界说明（未实测项 · {count} 条）", { count: unverified.length }))}</summary>
+        <ul>${unverified.map((u) => `<li>${escapeHtml(engineText(u))}</li>`).join("")}</ul>
       </details>
     `
     : "";
 
   container.innerHTML = `
     <div class="diag-headline ${headlineCls}">
-      <span>${escapeHtml(diag.headline || "诊断完成")}</span>
-      ${diag.blocker ? `<span class="status-pill ${blockerLayer?.status === "fail" ? "fail" : "warn"}">归因：${escapeHtml(blockerLayer?.label || diag.blocker)}</span>` : `<span class="status-pill ok">四层畅通</span>`}
+      <span>${escapeHtml(engineText(diag.headline) || msg("诊断完成"))}</span>
+      ${diag.blocker ? `<span class="status-pill ${blockerLayer?.status === "fail" ? "fail" : "warn"}">${escapeHtml(msg("归因："))}${escapeHtml(engineText(blockerLayer?.label) || diag.blocker)}</span>` : `<span class="status-pill ok">${escapeHtml(msg("四层畅通"))}</span>`}
     </div>
     ${uaStripHtml}
     ${layersHtml}
@@ -723,8 +721,8 @@ function updateSelectedNodeKindBadge(nodeName, nodes) {
   const badge = $("selectedNodeKindBadge");
   if (!badge) return;
   const hit = (nodes || []).find((n) => n.name === nodeName);
-  const info = NODE_KIND_LABEL[hit?.kind] || { text: hit ? "节点" : nodeName ? "自定义" : "未选择", cls: "chip-neutral" };
-  badge.textContent = info.text;
+  const info = NODE_KIND_LABEL[hit?.kind] || { text: hit ? msg("节点") : nodeName ? msg("自定义") : msg("未选择"), cls: "chip-neutral" };
+  badge.textContent = msg(info.text);
   badge.className = `chip ${info.cls}`;
 }
 
@@ -746,24 +744,24 @@ function populateProxySourceControls(force = false) {
   nodeSelect.disabled = proxySelectionBusy || imported;
   customBtn.disabled = proxySelectionBusy || imported;
 
-  countChip.textContent = sources.length ? `已发现 ${sources.length} 个客户端` : "未检测到配置";
+  countChip.textContent = sources.length ? msg("已发现 {count} 个客户端", { count: sources.length }) : msg("未检测到配置");
   countChip.className = `chip ${sources.length ? "chip-ok" : "chip-warn"}`;
 
   // Populate App Source dropdown (skip while focused)
   if (force || document.activeElement !== appSelect) {
     const opts = [
-      { value: "auto", label: sources.length ? `自动识别 (${sources[0].appName})` : "自动识别 (auto)" }
+      { value: "auto", label: sources.length ? msg("自动识别 ({appName})", { appName: sources[0].appName }) : msg("自动识别 (auto)") }
     ];
     for (const s of sources) {
       opts.push({
         value: s.appId,
-        label: `${s.appName} (${s.nodeCount} 节点)`
+        label: msg("{appName} ({nodeCount} 节点)", { appName: s.appName, nodeCount: s.nodeCount })
       });
     }
     if (!isolated) {
-      opts.splice(0, opts.length, { value: "clash-verge", label: "Clash Verge（兼容模式）" });
+      opts.splice(0, opts.length, { value: "clash-verge", label: msg("Clash Verge（兼容模式）") });
     } else if (currentApp !== "auto" && !opts.some((o) => o.value === currentApp)) {
-      opts.push({ value: currentApp, label: SETUP_CUSTOM_SOURCES[currentApp] ? `${SETUP_CUSTOM_SOURCES[currentApp]}（已导入）` : currentApp });
+      opts.push({ value: currentApp, label: SETUP_CUSTOM_SOURCES[currentApp] ? msg("{value}（已导入）", { value: msg(SETUP_CUSTOM_SOURCES[currentApp]) }) : currentApp });
     }
     appSelect.innerHTML = opts
       .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
@@ -782,18 +780,18 @@ function populateProxySourceControls(force = false) {
       return String(a.name).localeCompare(String(b.name));
     });
 
-    const placeholder = currentNode ? "清除已选出口" : "请选择出口节点";
+    const placeholder = currentNode ? msg("清除已选出口") : msg("请选择出口节点");
     const nodeOpts = [`<option value="" ${currentNode ? "" : "disabled"}>${escapeHtml(placeholder)}</option>`];
     const hasCurrent = sorted.some((n) => n.name === currentNode);
     if (currentNode && !hasCurrent) {
-      nodeOpts.push(`<option value="${escapeHtml(currentNode)}">[当前] ${escapeHtml(currentNode)}</option>`);
+      nodeOpts.push(`<option value="${escapeHtml(currentNode)}">${escapeHtml(msg("[当前] "))}${escapeHtml(currentNode)}</option>`);
     }
     for (const n of sorted) {
-      const kLabel = NODE_KIND_LABEL[n.kind]?.text || "节点";
+      const kLabel = msg(NODE_KIND_LABEL[n.kind]?.text || "") || msg("节点");
       const suffix = n.serverMasked ? ` · ${n.serverMasked}` : "";
       nodeOpts.push(`<option value="${escapeHtml(n.name)}">[${kLabel}] ${escapeHtml(n.name)}${escapeHtml(suffix)}</option>`);
     }
-    nodeOpts.push(`<option value="__custom__">手动输入节点名...</option>`);
+    nodeOpts.push(`<option value="__custom__">${escapeHtml(msg("手动输入节点名..."))}</option>`);
 
     nodeSelect.innerHTML = nodeOpts.join("");
     nodeSelect.value = currentNode;
@@ -809,10 +807,10 @@ async function loadProxySources(silent = true) {
     proxySourcesCache = res;
     populateProxySourceControls();
     if (!silent) {
-      showToast(`已扫描到 ${res.sources?.length || 0} 个代理客户端`, "ok");
+      showToast(msg("已扫描到 {value} 个代理客户端", { value: res.sources?.length || 0 }), "ok");
     }
   } else if (!silent) {
-    showToast(res?.error || "扫描代理来源失败", "error");
+    showToast(engineText(res?.error) || msg("扫描代理来源失败"), "error");
   }
 }
 
@@ -846,7 +844,7 @@ function renderLogs(events) {
   });
 
   if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="empty-compact">当前筛选条件下暂无日志记录</div>`;
+    listEl.innerHTML = `<div class="empty-compact">${escapeHtml(msg("当前筛选条件下暂无日志记录"))}</div>`;
     return;
   }
 
@@ -855,9 +853,9 @@ function renderLogs(events) {
       <div class="log-top">
         <div class="log-tags">
           <span class="badge ${ev.action === "blocked" ? "badge-blocked" : "badge-allowed"}">
-            ${ev.action === "blocked" ? "已阻止" : "家宽放行"}
+            ${ev.action === "blocked" ? msg("已阻止") : msg("家宽放行")}
           </span>
-          <span class="badge badge-neutral">${escapeHtml(ev.client || "系统")}</span>
+          <span class="badge badge-neutral">${escapeHtml(ev.client || msg("系统"))}</span>
           <span class="badge badge-neutral">${escapeHtml(ev.protocol || "-")}</span>
           <span class="log-target">${escapeHtml(ev.target || "-")}</span>
         </div>
@@ -865,8 +863,8 @@ function renderLogs(events) {
       </div>
       <div class="log-reason">${escapeHtml(ev.reason)}</div>
       <div class="log-meta">
-        <span>路径 ${escapeHtml(ev.attemptedRoute || "-")} → ${escapeHtml(ev.actualRoute || "-")} · ${escapeHtml(ev.rule || "-")}</span>
-        ${ev.action === "blocked" && ev.hostOnly ? `<button type="button" class="btn-subtle btn-xs" data-allow-host="${escapeHtml(ev.hostOnly)}">加白名单</button>` : ""}
+        <span>${escapeHtml(msg("路径 "))}${escapeHtml(ev.attemptedRoute || "-")} → ${escapeHtml(ev.actualRoute || "-")} · ${escapeHtml(ev.rule || "-")}</span>
+        ${ev.action === "blocked" && ev.hostOnly ? `<button type="button" class="btn-subtle btn-xs" data-allow-host="${escapeHtml(ev.hostOnly)}">${escapeHtml(msg("加白名单"))}</button>` : ""}
       </div>
     </div>
   `).join("");
@@ -876,10 +874,10 @@ function renderLogs(events) {
       const host = btn.dataset.allowHost;
       const res = await apiPost("/api/domains", { domain: host });
       if (res.ok) {
-        showToast(`已将 ${host} 加入家宽白名单`, "ok");
+        showToast(msg("已将 {host} 加入家宽白名单", { host }), "ok");
         await fetchState();
       } else {
-        showToast(res.error || "添加失败", "error");
+        showToast(engineText(res.error) || msg("添加失败"), "error");
       }
     });
   });
@@ -889,10 +887,10 @@ function renderLogs(events) {
 let lastStateStart = null;
 let lastStateRevision = 0;
 
-function renderState(state) {
+function renderState(state, relocalize = false) {
   if (!state) return;
   const started = state.stats?.startedAt ?? null;
-  if (Number.isFinite(state.revision)) {
+  if (!relocalize && Number.isFinite(state.revision)) {
     if (started === lastStateStart && state.revision <= lastStateRevision) return;
     lastStateStart = started;
     lastStateRevision = state.revision;
@@ -923,7 +921,7 @@ function renderState(state) {
   configNotice.className = showConfigStatus
     ? `inline-feedback mb-12 ${configStatus.code === "setup_required" ? "is-info" : "is-error"}`
     : "inline-feedback hidden mb-12";
-  configNotice.textContent = showConfigStatus ? configStatus.reason : "";
+  configNotice.textContent = showConfigStatus ? engineText(configStatus.reason) : "";
   onSetupState(state);
   if (config.useIsolatedCore === false) pendingProxySource = null;
 
@@ -932,20 +930,20 @@ function renderState(state) {
 
   // Topbar: Mask & Emergency Pause
   $("btnMaskToggle").classList.toggle("active", Boolean(config.maskSensitive));
-  $("maskLabel").textContent = config.maskSensitive ? "已打码" : "打码";
+  $("maskLabel").textContent = config.maskSensitive ? msg("已打码") : msg("打码");
 
   const pauseBtn = $("btnEmergencyPause");
   pauseBtn.classList.toggle("btn-danger-active", Boolean(config.manualPaused));
   $("pauseDot").className = `dot ${config.manualPaused ? "dot-red" : gate.open ? "dot-green" : "dot-amber"}`;
-  $("pauseLabel").textContent = config.manualPaused ? "已熔断 · 恢复" : "紧急暂停";
+  $("pauseLabel").textContent = config.manualPaused ? msg("已熔断 · 恢复") : msg("紧急暂停");
 
   // Subheader
   $("coreModeChip").textContent = config.useIsolatedCore
     ? (core.physicalInterface
-        ? `${core.physicalInterface}${core.tunActive && core.ifaceBindActive ? " · 绕过 TUN" : ""}`
-        : "独立核心")
-    : "Clash 兼容";
-  $("modeBadge").textContent = config.strictMode ? "严格白名单" : "兼容模式";
+        ? `${core.physicalInterface}${core.tunActive && core.ifaceBindActive ? msg(" · 绕过 TUN") : ""}`
+        : msg("独立核心"))
+    : msg("Clash 兼容");
+  $("modeBadge").textContent = config.strictMode ? msg("严格白名单") : msg("兼容模式");
 
   const liveDot = $("liveStatusDot");
   const liveText = $("liveStatusText");
@@ -953,35 +951,35 @@ function renderState(state) {
 
   if (configStatus && configStatus.code.startsWith("config_")) {
     liveDot.className = "dot dot-red";
-    liveText.textContent = configStatus.reason;
-    gatePill.textContent = "已阻断";
+    liveText.textContent = engineText(configStatus.reason);
+    gatePill.textContent = msg("已阻断");
     gatePill.className = "gate-pill gate-closed";
   } else if (config.manualPaused) {
     liveDot.className = "dot dot-red";
-    liveText.textContent = "已紧急暂停外网，所有活跃隧道已切断";
-    gatePill.textContent = "已熔断";
+    liveText.textContent = msg("已紧急暂停外网，所有活跃隧道已切断");
+    gatePill.textContent = msg("已熔断");
     gatePill.className = "gate-pill gate-closed";
   } else if (gate.open) {
     liveDot.className = "dot dot-green";
     const ip = exitLease.obs?.ip || "-";
     const country = exitLease.obs?.country || "-";
     const tz = exitLease.obs?.timezone ? ` · ${exitLease.obs.timezone}` : "";
-    liveText.textContent = `${ip} (${country}${tz}) · 租约 ${exitLease.leaseRemainingSec ?? 0}s`;
-    gatePill.textContent = "已放行";
+    liveText.textContent = msg("{ip} ({country}{tz}) · 租约 {value}s", { ip, country, tz, value: exitLease.leaseRemainingSec ?? 0 });
+    gatePill.textContent = msg("已放行");
     gatePill.className = "gate-pill gate-open";
   } else if (exitLease.probing) {
     liveDot.className = "dot dot-amber";
-    liveText.textContent = "正在执行出口 IP 与非大陆校验...";
-    gatePill.textContent = "校验中";
+    liveText.textContent = msg("正在执行出口 IP 与非大陆校验...");
+    gatePill.textContent = msg("校验中");
     gatePill.className = "gate-pill gate-pending";
   } else {
     liveDot.className = "dot dot-red";
-    const shortReason = String(gate.reason || "等待验证").split("：")[0];
-    liveText.textContent = `Fail-Closed 阻断 · ${shortReason}`;
-    gatePill.textContent = "已阻断";
+    const shortReason = String(engineText(gate.reason) || msg("等待验证")).split(/[:：]/)[0];
+    liveText.textContent = msg("Fail-Closed 阻断 · {shortReason}", { shortReason });
+    gatePill.textContent = msg("已阻断");
     gatePill.className = "gate-pill gate-closed";
   }
-  liveText.title = gate.reason || exitLease.verdict?.reason || liveText.textContent;
+  liveText.title = engineText(gate.reason) || engineText(exitLease.verdict?.reason) || liveText.textContent;
 
   // Conditional Notice Banners
   const hasDrift = Boolean(runtime.rulesDriftWarning);
@@ -996,28 +994,28 @@ function renderState(state) {
   const gwPort = state.gatewayPort ?? "-";
   const corePort = state.corePort ?? "-";
   $("gatewayAddr").textContent = `127.0.0.1:${gwPort}`;
-  $("btnToggleStrictCenter").textContent = `${config.strictMode ? "严格白名单" : "兼容模式"} ›`;
+  $("btnToggleStrictCenter").textContent = `${config.strictMode ? msg("严格白名单") : msg("兼容模式")} ›`;
 
   // Hero chips
   const heroCoreChip = $("heroCoreChip");
   if (config.useIsolatedCore) {
     heroCoreChip.textContent = core.online
-      ? `独立核心 ${core.version ? core.version.split(/\s+/)[0] : "在线"}`
-      : "独立核心离线";
+      ? msg("独立核心 {value}", { value: core.version ? core.version.split(/\s+/)[0] : msg("在线") })
+      : msg("独立核心离线");
     heroCoreChip.className = `chip chip-mono ${core.online ? "chip-ok" : "chip-fail"}`;
   } else {
-    heroCoreChip.textContent = "Clash 兼容模式";
+    heroCoreChip.textContent = msg("Clash 兼容模式");
     heroCoreChip.className = "chip chip-neutral";
   }
 
   const heroTunChip = $("heroTunChip");
   if (core.tunActive) {
     heroTunChip.classList.remove("hidden");
-    heroTunChip.textContent = core.ifaceBindActive ? "TUN 已绕过" : "TUN 活跃";
+    heroTunChip.textContent = core.ifaceBindActive ? msg("TUN 已绕过") : msg("TUN 活跃");
     heroTunChip.className = `chip ${core.ifaceBindActive ? "chip-ok" : "chip-warn"}`;
   } else if (core.tunPartial) {
     heroTunChip.classList.remove("hidden");
-    heroTunChip.textContent = "VPN 兼容";
+    heroTunChip.textContent = msg("VPN 兼容");
     heroTunChip.className = "chip chip-info";
   } else {
     heroTunChip.classList.add("hidden");
@@ -1026,10 +1024,10 @@ function renderState(state) {
   // Node 1: Clients
   const activeClients = runtime.activeClients?.length
     ? runtime.activeClients.slice(0, 3).join(" · ")
-    : "隔离浏览器 · CLI · Desktop";
+    : msg("隔离浏览器 · CLI · Desktop");
   $("clientSubText").textContent = activeClients;
   $("clientSubText").title = activeClients;
-  $("clientTunnelChip").textContent = `${state.activeTunnelsCount ?? 0} 活跃隧道`;
+  $("clientTunnelChip").textContent = msg("{value} 活跃隧道", { value: state.activeTunnelsCount ?? 0 });
 
   // Node 3: Exit
   const healthy = Boolean(gate.open);
@@ -1044,7 +1042,7 @@ function renderState(state) {
     ? core.residentialServerMasked || clashMeta.residentialServerMasked || ""
     : clashMeta.residentialServerMasked || "";
   const nodeName = config.residentialNodeName || (config.useIsolatedCore ? core.residentialNodeName : "");
-  const nodeNameDisplay = nodeName ? `${nodeName}${serverMask ? ` (${serverMask})` : ""}` : "请选择出口节点";
+  const nodeNameDisplay = nodeName ? `${nodeName}${serverMask ? ` (${serverMask})` : ""}` : msg("请选择出口节点");
   $("exitNodeName").textContent = nodeNameDisplay;
   $("exitNodeName").title = nodeNameDisplay;
   $("exitProtoChip").textContent = config.useIsolatedCore ? `:${corePort}` : "Clash";
@@ -1052,24 +1050,24 @@ function renderState(state) {
   const physChip = $("physIfaceChip");
   if (config.useIsolatedCore) {
     if (core.ifaceBindActive && core.physicalInterface) {
-      physChip.textContent = `${core.physicalInterface}${core.tunActive ? " · 绕过TUN" : ""}`;
+      physChip.textContent = `${core.physicalInterface}${core.tunActive ? msg(" · 绕过TUN") : ""}`;
       physChip.className = "mini-chip chip-ok";
     } else if (core.physicalInterface) {
-      physChip.textContent = `${core.physicalInterface} · 未绑`;
+      physChip.textContent = msg("{physicalInterface} · 未绑", { physicalInterface: core.physicalInterface });
       physChip.className = "mini-chip";
     } else {
-      physChip.textContent = "默认路由";
+      physChip.textContent = msg("默认路由");
       physChip.className = "mini-chip";
     }
-    physChip.title = core.ifaceBindReason || core.hardwarePort || "";
+    physChip.title = engineText(core.ifaceBindReason) || core.hardwarePort || "";
   } else {
-    physChip.textContent = "跟随 Clash";
+    physChip.textContent = msg("跟随 Clash");
     physChip.className = "mini-chip";
   }
 
   const singleProxy = config.useIsolatedCore && core.relayRequired === false;
   const relayName = config.useIsolatedCore ? core.relayGroupNow : runtime.dialerProxyNow;
-  $("dialerGroupChip").textContent = singleProxy ? "普通代理 · 无中转" : `中转 ${relayName || "-"}`;
+  $("dialerGroupChip").textContent = singleProxy ? msg("普通代理 · 无中转") : msg("中转 {value}", { value: relayName || "-" });
   $("dialerGroupChip").title = singleProxy ? "" : relayName || "";
 
   const obs = exitLease.obs;
@@ -1077,13 +1075,13 @@ function renderState(state) {
   if (obs?.ip) {
     const tzPart = obs.timezone ? ` · ${obs.timezone}` : "";
     const modeTag = config.exitPolicy?.mode === "static"
-      ? (config.exitPolicy.expectedIp === obs.ip ? "锚定" : "漂移")
-      : "动态";
+      ? (config.exitPolicy.expectedIp === obs.ip ? msg("锚定") : msg("漂移"))
+      : msg("动态");
     anchorEl.textContent = `${modeTag} · ${obs.ip} (${obs.country || "-"}${tzPart})`;
   } else if (config.exitPolicy?.expectedIp) {
-    anchorEl.textContent = `锚点 ${config.exitPolicy.expectedIp} (${config.exitPolicy.expectedCountry || "-"}) · 待复检`;
+    anchorEl.textContent = msg("锚点 {expectedIp} ({value}) · 待复检", { expectedIp: config.exitPolicy.expectedIp, value: config.exitPolicy.expectedCountry || "-" });
   } else {
-    anchorEl.textContent = exitLease.error || "出口待检测";
+    anchorEl.textContent = engineText(exitLease.error) || msg("出口待检测");
   }
   anchorEl.title = anchorEl.textContent;
 
@@ -1093,10 +1091,10 @@ function renderState(state) {
     leaseEl.textContent = `${exitLease.leaseRemainingSec ?? 0}s`;
     leaseEl.className = "kpi-value kpi-ok";
   } else if (exitLease.probing) {
-    leaseEl.textContent = "检测中";
+    leaseEl.textContent = msg("检测中");
     leaseEl.className = "kpi-value kpi-warn";
   } else {
-    leaseEl.textContent = "关闭";
+    leaseEl.textContent = msg("关闭");
     leaseEl.className = "kpi-value kpi-danger";
   }
   $("statAllowed").textContent = stats.allowedResidential ?? 0;
@@ -1108,12 +1106,12 @@ function renderState(state) {
   const traceList = $("latestTraceList");
   const recent = events.slice(0, 4);
   if (recent.length === 0) {
-    traceList.innerHTML = `<li class="trace-empty">暂无最近动态</li>`;
+    traceList.innerHTML = `<li class="trace-empty">${escapeHtml(msg("暂无最近动态"))}</li>`;
   } else {
     traceList.innerHTML = recent.map((ev) => `
       <li class="trace-item">
         <span class="dot ${ev.action === "blocked" ? "dot-red" : "dot-green"}"></span>
-        <span class="badge ${ev.action === "blocked" ? "badge-blocked" : "badge-allowed"}">${ev.action === "blocked" ? "拦截" : "放行"}</span>
+        <span class="badge ${ev.action === "blocked" ? "badge-blocked" : "badge-allowed"}">${ev.action === "blocked" ? msg("拦截") : msg("放行")}</span>
         <span class="trace-msg" title="${escapeHtml(ev.reason)}">${escapeHtml(ev.reason)}</span>
         <span class="trace-time">${formatTime(ev.timestamp)}</span>
       </li>
@@ -1132,8 +1130,8 @@ function renderState(state) {
   // ========== TAB 3: Rules ==========
   const chainDomains = config.chainDomains || [];
   const devToolDomains = config.devToolDomains || [];
-  $("whitelistCountBadge").textContent = `${chainDomains.length} 域名`;
-  $("devToolCountBadge").textContent = `${devToolDomains.length} 域名`;
+  $("whitelistCountBadge").textContent = msg("{count} 域名", { count: chainDomains.length });
+  $("devToolCountBadge").textContent = msg("{count} 域名", { count: devToolDomains.length });
   $("cfgAllowDevToolsRules").checked = Boolean(config.allowDevToolDomains);
 
   const chipsEl = $("domainChips");
@@ -1143,7 +1141,7 @@ function renderState(state) {
     chipsEl.innerHTML = chainDomains.map((d) => `
       <span class="domain-chip">
         <span>${escapeHtml(d)}</span>
-        <button type="button" title="移除" data-remove-domain="${escapeHtml(d)}">&times;</button>
+        <button type="button" title="${escapeHtml(msg("移除"))}" data-remove-domain="${escapeHtml(d)}">&times;</button>
       </span>
     `).join("");
     chipsEl.querySelectorAll("[data-remove-domain]").forEach((btn) => {
@@ -1151,10 +1149,10 @@ function renderState(state) {
         const dom = btn.dataset.removeDomain;
         const res = await apiPost("/api/domains", { domain: dom, remove: true });
         if (res.ok) {
-          showToast(`已移除 ${dom}`, "ok");
+          showToast(msg("已移除 {dom}", { dom }), "ok");
           await fetchState();
         } else {
-          showToast(res.error || "移除失败", "error");
+          showToast(engineText(res.error) || msg("移除失败"), "error");
         }
       });
     });
@@ -1167,7 +1165,7 @@ function renderState(state) {
   `).join("");
 
   $("btnSaveScript").disabled = !clashMeta.scriptJsExists;
-  $("btnSaveScript").title = clashMeta.scriptJsExists ? "" : "未找到 Clash Verge 的 Script.js";
+  $("btnSaveScript").title = clashMeta.scriptJsExists ? "" : msg("未找到 Clash Verge 的 Script.js");
   $("btnResetEdgeLock").disabled = !state.browserManaged?.edge;
   $("btnResetChromeLock").disabled = !state.browserManaged?.chrome;
   const gf = clashMeta.guardFlags || {};
@@ -1179,9 +1177,9 @@ function renderState(state) {
   if (browserPolicy) {
     const edgeLocked = browserPolicy.edge === "disable_non_proxied_udp";
     const chromeLocked = browserPolicy.chrome === "disable_non_proxied_udp";
-    $("edgePolicyPill").textContent = edgeLocked ? "Edge 已锁定" : "Edge 默认";
+    $("edgePolicyPill").textContent = edgeLocked ? msg("Edge 已锁定") : msg("Edge 默认");
     $("edgePolicyPill").className = `status-pill ${edgeLocked ? "ok" : ""}`;
-    $("chromePolicyPill").textContent = chromeLocked ? "Chrome 已锁定" : "Chrome 默认";
+    $("chromePolicyPill").textContent = chromeLocked ? msg("Chrome 已锁定") : msg("Chrome 默认");
     $("chromePolicyPill").className = `status-pill ${chromeLocked ? "ok" : ""}`;
   }
 
@@ -1192,20 +1190,20 @@ function renderState(state) {
   $("cfgUseIsolatedCore").checked = Boolean(config.useIsolatedCore);
   const importedSource = ["yaml", "manual", "local"].includes(config.proxySourceApp);
   $("btnSyncCoreSettings").disabled = !config.useIsolatedCore || importedSource;
-  $("btnSyncCoreSettings").title = importedSource ? "导入的节点不会自动同步，请使用出口向导重新导入" : "";
+  $("btnSyncCoreSettings").title = importedSource ? msg("导入的节点不会自动同步，请使用出口向导重新导入") : "";
 
   const coreChip = $("coreRuntimeChip");
   if (core.online) {
-    const topology = core.relayRequired === false ? "普通代理" : `${core.relayCount ?? 0} 中转`;
-    coreChip.textContent = `在线 · ${topology} · ${formatTime(core.snapshotImportedAt) || "已就绪"}`;
+    const topology = core.relayRequired === false ? msg("普通代理") : msg("{value} 中转", { value: core.relayCount ?? 0 });
+    coreChip.textContent = msg("在线 · {topology} · {value}", { topology, value: formatTime(core.snapshotImportedAt) || msg("已就绪") });
     coreChip.className = "status-pill ok";
   } else if (core.lockHeldByOther) {
-    coreChip.textContent = "实例锁被占用";
+    coreChip.textContent = msg("实例锁被占用");
     coreChip.className = "status-pill warn";
   } else {
-    coreChip.textContent = core.error ? "异常" : "未启动";
+    coreChip.textContent = core.error ? msg("异常") : msg("未启动");
     coreChip.className = "status-pill fail";
-    coreChip.title = core.error || "";
+    coreChip.title = engineText(core.error) || "";
   }
 
   // Kernel chip & button
@@ -1214,27 +1212,27 @@ function renderState(state) {
   const kBtn = $("btnInstallKernel");
   if (ker?.ready) {
     const srcMap = {
-      bundled: "内置",
+      bundled: msg("内置"),
       "clash-verge": "Clash Verge",
       "clash-verge-alpha": "Clash Verge",
-      env: "环境变量",
+      env: msg("环境变量"),
       homebrew: "Homebrew",
-      system: "系统"
+      system: msg("系统")
     };
     const ver = (ker.version || "").replace(/^Mihomo\s+Meta\s+/i, "").split(/\s+/)[0] || "";
-    kChip.textContent = `${ver ? ver + " · " : ""}${srcMap[ker.source] || ker.source || "就绪"}`;
+    kChip.textContent = `${ver ? ver + " · " : ""}${srcMap[ker.source] || ker.source || msg("就绪")}`;
     kChip.className = "status-pill ok";
     kChip.title = ker.path || "";
     if (!kBtn.disabled) {
-      kBtn.textContent = ker.source === "bundled" ? "重装内置内核" : "下载内置内核";
+      kBtn.textContent = ker.source === "bundled" ? msg("重装内置内核") : msg("下载内置内核");
     }
   } else if (core.online) {
-    kChip.textContent = `${core.version || "已就绪"} · ${core.kernelSource || "独立"}`;
+    kChip.textContent = `${core.version || msg("已就绪")} · ${core.kernelSource || msg("独立")}`;
     kChip.className = "status-pill ok";
   } else {
-    kChip.textContent = "未就绪";
+    kChip.textContent = msg("未就绪");
     kChip.className = "status-pill fail";
-    if (!kBtn.disabled) kBtn.textContent = "下载内置内核";
+    if (!kBtn.disabled) kBtn.textContent = msg("下载内置内核");
   }
 
   // Proxy sources dropdowns
@@ -1244,19 +1242,19 @@ function renderState(state) {
   setSegmentedValue("segBindIface", config.bindPhysicalIfaceMode || "auto");
   const nicChip = $("nicBindStatusChip");
   if (core.ifaceBindActive && core.physicalInterface) {
-    nicChip.textContent = `${core.physicalInterface}${core.tunActive ? " · 绕过 TUN" : " · 已绑定"}`;
+    nicChip.textContent = `${core.physicalInterface}${core.tunActive ? msg(" · 绕过 TUN") : msg(" · 已绑定")}`;
     nicChip.className = "chip chip-mono chip-ok";
   } else if (core.tunPartial) {
-    nicChip.textContent = "VPN 兼容 · 不绑口";
+    nicChip.textContent = msg("VPN 兼容 · 不绑口");
     nicChip.className = "chip chip-info";
   } else if (config.bindPhysicalIfaceMode === "off") {
-    nicChip.textContent = "已关闭";
+    nicChip.textContent = msg("已关闭");
     nicChip.className = "chip chip-neutral";
   } else {
-    nicChip.textContent = core.physicalInterface || "默认路由";
+    nicChip.textContent = core.physicalInterface || msg("默认路由");
     nicChip.className = "chip chip-mono";
   }
-  nicChip.title = core.ifaceBindReason || "";
+  nicChip.title = engineText(core.ifaceBindReason) || "";
 
   // Exit anchoring
   setSegmentedValue("segExitMode", config.exitPolicy?.mode || "static");
@@ -1267,11 +1265,11 @@ function renderState(state) {
     anchorChip.textContent = `${expIp} · ${expCountry || "-"}`;
     anchorChip.className = `chip chip-mono ${gate.open ? "chip-ok" : "chip-warn"}`;
   } else {
-    anchorChip.textContent = "未绑定";
+    anchorChip.textContent = msg("未绑定");
     anchorChip.className = "chip chip-warn";
   }
   const cnCount = exitLease.mainlandDb?.rangesCount || 0;
-  $("cnCidrChip").textContent = cnCount ? `${cnCount.toLocaleString()} 条 CN 网段` : "CN 网段硬拦截";
+  $("cnCidrChip").textContent = cnCount ? msg("{value} 条 CN 网段", { value: cnCount.toLocaleString(language()) }) : msg("CN 网段硬拦截");
 
   // Hardening switches
   $("cfgStrictMode").checked = Boolean(config.strictMode);
@@ -1282,9 +1280,8 @@ function renderState(state) {
   $("cfgAutoKill").checked = Boolean(config.autoKillBypass);
   $("cfgMaskSensitive").checked = Boolean(config.maskSensitive);
 
-  if (state.cliLaunchCommand) {
-    $("claudeCodeCmd").textContent = state.cliLaunchCommand;
-  }
+  // The box is a <pre>, which the locale module leaves alone, so its placeholder is written here.
+  $("claudeCodeCmd").textContent = state.cliLaunchCommand || msg("加载中…");
 }
 
 async function fetchState() {
@@ -1302,7 +1299,7 @@ $("btnRefresh").addEventListener("click", async () => {
   try {
     await fetchState();
     if (activeTab === "settings") await loadProxySources(true);
-    showToast("状态已刷新");
+    showToast(msg("状态已刷新"));
   } finally {
     setTimeout(() => btn.classList.remove("is-spinning"), 350);
   }
@@ -1313,9 +1310,9 @@ $("btnEmergencyPause").addEventListener("click", async () => {
   const nextPaused = !appState.config.manualPaused;
   const res = await apiPost("/api/pause", { paused: nextPaused });
   if (res.ok) {
-    showToast(nextPaused ? "已触发紧急熔断" : "已恢复外网校验", nextPaused ? "error" : "ok");
+    showToast(nextPaused ? msg("已触发紧急熔断") : msg("已恢复外网校验"), nextPaused ? "error" : "ok");
   } else {
-    showToast(res.error || "暂停状态未保存", "error");
+    showToast(engineText(res.error) || msg("暂停状态未保存"), "error");
   }
   await fetchState();
 });
@@ -1323,7 +1320,7 @@ $("btnEmergencyPause").addEventListener("click", async () => {
 $("btnMaskToggle").addEventListener("click", async () => {
   if (!appState) return;
   const res = await apiPost("/api/config", { maskSensitive: !appState.config.maskSensitive });
-  if (!res.ok) showToast(res.error || "配置保存失败", "error");
+  if (!res.ok) showToast(engineText(res.error) || msg("配置保存失败"), "error");
   await fetchState();
 });
 
@@ -1331,47 +1328,47 @@ $("btnToggleStrictCenter").addEventListener("click", async () => {
   if (!appState) return;
   const next = !appState.config.strictMode;
   const res = await apiPost("/api/config", { strictMode: next });
-  if (res.ok) showToast(next ? "已切换至严格白名单模式" : "已切换至兼容模式");
-  else showToast(res.error || "配置保存失败", "error");
+  if (res.ok) showToast(next ? msg("已切换至严格白名单模式") : msg("已切换至兼容模式"));
+  else showToast(engineText(res.error) || msg("配置保存失败"), "error");
   await fetchState();
 });
 
 // Tab 1 quick actions
 $("btnTestExit").addEventListener("click", async () => {
   const btn = $("btnTestExit");
-  await withBusyButton(btn, "复检中...", async () => {
-    showInlineFeedback("overviewFeedback", "info", "正在通过守卫核心实测出口 IP 与非大陆锚点...");
+  await withBusyButton(btn, msg("复检中..."), async () => {
+    showInlineFeedback("overviewFeedback", "info", msg("正在通过守卫核心实测出口 IP 与非大陆锚点..."));
     const res = await apiPost("/api/test/exit");
     if (res.ok) {
       showInlineFeedback(
         "overviewFeedback",
         "ok",
-        `出口通过 (${res.latencyMs ?? "-"}ms)：${res.ip || "-"} · ${res.loc || "-"} · ${res.timezone || "-"} (${res.source || "-"})`
+        msg("出口通过 ({value}ms)：{value2} · {value3} · {value4} ({value5})", { value: res.latencyMs ?? "-", value2: res.ip || "-", value3: res.loc || "-", value4: res.timezone || "-", value5: res.source || "-" })
       );
     } else {
-      showInlineFeedback("overviewFeedback", "error", `出口未通过：${res.error || "校验失败"}`);
+      showInlineFeedback("overviewFeedback", "error", msg("出口未通过：{value}", { value: engineText(res.error) || msg("校验失败") }));
     }
     await fetchState();
   });
 });
 
 async function handleSyncCore(btn, feedbackId) {
-  await withBusyButton(btn, "同步中...", async () => {
-    showInlineFeedback(feedbackId, "info", "正在导入节点快照、启动核心并验证出口...");
+  await withBusyButton(btn, msg("同步中..."), async () => {
+    showInlineFeedback(feedbackId, "info", msg("正在导入节点快照、启动核心并验证出口..."));
     const res = await apiPost("/api/core/sync");
     if (res.ok) {
-      const relays = res.isolatedCore?.relayRequired === false ? "普通代理" : `${res.isolatedCore?.relayCount ?? 0} 个中转`;
+      const relays = res.isolatedCore?.relayRequired === false ? msg("普通代理") : msg("{value} 个中转", { value: res.isolatedCore?.relayCount ?? 0 });
       if (res.status === "paused_pending") {
-        const msg = `快照已保存（${relays}，当前处于手动暂停状态，恢复后将校验出口）`;
-        showInlineFeedback(feedbackId, "info", msg);
-        showToast(msg, "info");
+        const feedbackText = msg("快照已保存（{relays}，当前处于手动暂停状态，恢复后将校验出口）", { relays });
+        showInlineFeedback(feedbackId, "info", feedbackText);
+        showToast(feedbackText, "info");
       } else {
-        const msg = `出口验证通过，快照已同步（${relays} · ${res.isolatedCore?.physicalInterface || "默认路由"}）`;
-        showInlineFeedback(feedbackId, "ok", msg);
-        showToast(msg, "ok");
+        const feedbackText = msg("出口验证通过，快照已同步（{relays} · {value}）", { relays, value: res.isolatedCore?.physicalInterface || msg("默认路由") });
+        showInlineFeedback(feedbackId, "ok", feedbackText);
+        showToast(feedbackText, "ok");
       }
     } else {
-      showInlineFeedback(feedbackId, "error", `同步失败（已保留旧快照）：${res.error || "未知错误"}`);
+      showInlineFeedback(feedbackId, "error", msg("同步失败（已保留旧快照）：{value}", { value: engineText(res.error) || msg("未知错误") }));
     }
     await fetchState();
   });
@@ -1419,38 +1416,38 @@ $("btnLaunchPrimary").addEventListener("click", async () => {
   btn.dataset.busy = "1";
   try {
     if (action === "resume") {
-      await withBusyButton(btn, "恢复中...", async () => {
+      await withBusyButton(btn, msg("恢复中..."), async () => {
         const res = await apiPost("/api/pause", { paused: false });
         if (res.ok) {
-          showLaunchFeedback("ok", "已恢复外网校验，正在刷新出口租约...");
-          showToast("已恢复外网校验", "ok");
+          showLaunchFeedback("ok", msg("已恢复外网校验，正在刷新出口租约..."));
+          showToast(msg("已恢复外网校验"), "ok");
         } else {
-          showLaunchFeedback("error", res.error || "恢复失败");
+          showLaunchFeedback("error", engineText(res.error) || msg("恢复失败"));
         }
         await fetchState();
       });
       return;
     }
 
-    await withBusyButton(btn, "启动中...", async () => {
+    await withBusyButton(btn, msg("启动中..."), async () => {
       if (action === "cli") {
         const workDir = ($("claudeWorkDirInput")?.value || "").trim();
         const res = await apiPost("/api/launch-claude-code", { workDir });
         showLaunchFeedback(
           res.ok ? "ok" : "error",
-          res.ok ? `已在终端启动 Claude Code（目录：${res.workDir || "~"}）` : (res.error || "启动失败")
+          res.ok ? msg("已在终端启动 Claude Code（目录：{value}）", { value: res.workDir || "~" }) : (engineText(res.error) || msg("启动失败"))
         );
       } else if (action === "browser") {
         const res = await apiPost("/api/launch-isolated-browser", { browser: selectedLaunchBrowser });
         showLaunchFeedback(
           res.ok ? "ok" : "error",
-          res.ok ? L("launchedBrowser", { browser: res.browser || selectedLaunchBrowser, language: res.language || "-", timezone: res.timezone || "-" }) : (res.error || L("launchFailed"))
+          res.ok ? msg("已启动隔离 {browser}（{language} · TZ={timezone}）", { browser: res.browser || selectedLaunchBrowser, language: res.language || "-", timezone: res.timezone || "-" }) : (engineText(res.error) || msg("启动失败"))
         );
       } else if (action === "desktop") {
         const res = await apiPost("/api/launch-claude-desktop");
         showLaunchFeedback(
           res.ok ? "ok" : "error",
-          res.ok ? `已安全启动 Claude Desktop${res.restarted ? "（已重启旧实例）" : ""}` : (res.error || "启动失败")
+          res.ok ? msg("已安全启动 Claude Desktop{value}", { value: res.restarted ? msg("（已重启旧实例）") : "" }) : (engineText(res.error) || msg("启动失败"))
         );
       }
       await fetchState();
@@ -1472,14 +1469,14 @@ $("claudeWorkDirInput").addEventListener("keydown", (e) => {
 $("btnRunAudit").addEventListener("click", async () => {
   const btn = $("btnRunAudit");
   showInlineFeedback("auditActionFeedback", null, "");
-  await withBusyButton(btn, "体检中...", async () => {
+  await withBusyButton(btn, msg("体检中..."), async () => {
     lastAuditKey = "";
-    $("auditTiersContainer").innerHTML = `<div class="empty-compact">正在执行三档安全体检（双源出口、UDP/IPv6、环境加固与边界检查）...</div>`;
+    $("auditTiersContainer").innerHTML = `<div class="empty-compact">${escapeHtml(msg("正在执行三档安全体检（双源出口、UDP/IPv6、环境加固与边界检查）..."))}</div>`;
     const res = await apiPost("/api/test/audit");
     if (res && (Array.isArray(res.checks) || res.tiers)) {
       renderAuditResult(res, true);
     } else {
-      $("auditTiersContainer").innerHTML = `<div class="empty-compact">体检失败：${escapeHtml(res?.error || "未知错误")}</div>`;
+      $("auditTiersContainer").innerHTML = `<div class="empty-compact">${escapeHtml(msg("体检失败："))}${escapeHtml(engineText(res?.error) || msg("未知错误"))}</div>`;
     }
     await fetchState();
   });
@@ -1487,14 +1484,14 @@ $("btnRunAudit").addEventListener("click", async () => {
 
 $("btnRunDiagnose").addEventListener("click", async () => {
   const btn = $("btnRunDiagnose");
-  await withBusyButton(btn, "诊断中...", async () => {
+  await withBusyButton(btn, msg("诊断中..."), async () => {
     lastDiagnoseKey = "";
-    $("diagnoseResultContainer").innerHTML = `<div class="empty-compact">正在通过守卫出口并行探测网络信誉、UA 对照实验、账号与额度...</div>`;
+    $("diagnoseResultContainer").innerHTML = `<div class="empty-compact">${escapeHtml(msg("正在通过守卫出口并行探测网络信誉、UA 对照实验、账号与额度..."))}</div>`;
     const res = await apiPost("/api/test/diagnose");
     if (res && res.ok && Array.isArray(res.layers)) {
       renderDiagnoseResult(res, true);
     } else {
-      $("diagnoseResultContainer").innerHTML = `<div class="inline-feedback is-error">诊断失败：${escapeHtml(res?.error || "核心未就绪或网络超时")}</div>`;
+      $("diagnoseResultContainer").innerHTML = `<div class="inline-feedback is-error">${escapeHtml(msg("诊断失败："))}${escapeHtml(engineText(res?.error) || msg("核心未就绪或网络超时"))}</div>`;
     }
     await fetchState();
   });
@@ -1502,7 +1499,7 @@ $("btnRunDiagnose").addEventListener("click", async () => {
 
 $("btnCopyDiagSummary").addEventListener("click", async () => {
   const ok = await copyText(JSON.stringify(appState?.diagnostic || {}, null, 2));
-  showToast(ok ? "已复制安全摘要" : "复制失败", ok ? "ok" : "error");
+  showToast(ok ? msg("已复制安全摘要") : msg("复制失败"), ok ? "ok" : "error");
 });
 
 // Tab 3: Rules
@@ -1513,10 +1510,10 @@ async function handleAddDomain() {
   const res = await apiPost("/api/domains", { domain: dom });
   if (res.ok) {
     input.value = "";
-    showToast(`已添加白名单：${dom}`, "ok");
+    showToast(msg("已添加白名单：{dom}", { dom }), "ok");
     await fetchState();
   } else {
-    showInlineFeedback("rulesFeedback", "error", `添加失败：${res.error || "未知错误"}`);
+    showInlineFeedback("rulesFeedback", "error", msg("添加失败：{value}", { value: engineText(res.error) || msg("未知错误") }));
   }
 }
 
@@ -1531,20 +1528,20 @@ $("newDomainInput").addEventListener("keydown", (e) => {
 $("cfgAllowDevToolsRules").addEventListener("change", async (e) => {
   const enabled = e.target.checked;
   const res = await apiPost("/api/config", { allowDevToolDomains: enabled });
-  if (res.ok) showToast(enabled ? "已放行 CLI 开发工具域名" : "已关闭开发工具域名放行");
-  else showToast(res.error || "配置保存失败", "error");
+  if (res.ok) showToast(enabled ? msg("已放行 CLI 开发工具域名") : msg("已关闭开发工具域名放行"));
+  else showToast(engineText(res.error) || msg("配置保存失败"), "error");
   await fetchState();
 });
 
 $("btnSaveScript").addEventListener("click", async () => {
   const btn = $("btnSaveScript");
   const confirmed = await confirmAction({
-    title: "修改 Clash Verge 的 Script.js",
-    message: "将在 Clash Verge 的全局 Script.js 中改写 ClaudeGuard 的配置块并校验语法，需要在 Clash Verge 里刷新订阅才会生效。其他内容不会被修改。",
-    okText: "保存"
+    title: msg("修改 Clash Verge 的 Script.js"),
+    message: msg("将在 Clash Verge 的全局 Script.js 中改写 ClaudeGuard 的配置块并校验语法，需要在 Clash Verge 里刷新订阅才会生效。其他内容不会被修改。"),
+    okText: msg("保存")
   });
   if (!confirmed) return;
-  await withBusyButton(btn, "保存中...", async () => {
+  await withBusyButton(btn, msg("保存中..."), async () => {
     const guardFlags = {
       enableClaudeGuard: true,
       blockWebRtcUdp: $("flagBlockWebRtc").checked,
@@ -1554,10 +1551,10 @@ $("btnSaveScript").addEventListener("click", async () => {
     };
     const res = await apiPost("/api/script-flags", { guardFlags, confirm: true });
     if (res.ok) {
-      showInlineFeedback("rulesFeedback", "ok", "Script.js 已保存并校验通过。请在 Clash Verge 刷新订阅生效。");
-      showToast("Script.js 已保存", "ok");
+      showInlineFeedback("rulesFeedback", "ok", msg("Script.js 已保存并校验通过。请在 Clash Verge 刷新订阅生效。"));
+      showToast(msg("Script.js 已保存"), "ok");
     } else {
-      showInlineFeedback("rulesFeedback", "error", `保存失败：${res.error || "未知错误"}`);
+      showInlineFeedback("rulesFeedback", "error", msg("保存失败：{value}", { value: engineText(res.error) || msg("未知错误") }));
     }
     await fetchState();
   });
@@ -1566,19 +1563,19 @@ $("btnSaveScript").addEventListener("click", async () => {
 async function setBrowserWebRtc(browser, disableNonProxiedUdp) {
   const name = browser === "chrome" ? "Chrome" : "Edge";
   const confirmed = await confirmAction({
-    title: `${disableNonProxiedUdp ? "锁定" : "恢复"} ${name} 的 WebRTC 设置`,
+    title: msg("{value} {name} 的 WebRTC 设置", { value: disableNonProxiedUdp ? msg("锁定") : msg("恢复"), name }),
     message: disableNonProxiedUdp
-      ? `将通过 macOS defaults 为 ${name} 写入 WebRtcIPHandling，并记录原值以便恢复；仅影响 ${name}，重启浏览器后生效。`
-      : `将把 ${name} 的 WebRtcIPHandling 恢复为写入前的状态；如果该设置在写入后被改动，将拒绝覆盖。`,
-    okText: disableNonProxiedUdp ? "锁定" : "恢复"
+      ? msg("将通过 macOS defaults 为 {name} 写入 WebRtcIPHandling，并记录原值以便恢复；仅影响 {name2}，重启浏览器后生效。", { name, name2: name })
+      : msg("将把 {name} 的 WebRtcIPHandling 恢复为写入前的状态；如果该设置在写入后被改动，将拒绝覆盖。", { name }),
+    okText: disableNonProxiedUdp ? msg("锁定") : msg("恢复")
   });
   if (!confirmed) return;
   const res = await apiPost("/api/browser-webrtc", { browser, disableNonProxiedUdp, confirm: true });
   if (res.ok) {
-    showToast(`${name} WebRTC 已${disableNonProxiedUdp ? "锁定防泄露" : "恢复默认"}（重启生效）`, "ok");
+    showToast(msg("{name} WebRTC 已{value}（重启生效）", { name, value: disableNonProxiedUdp ? msg("锁定防泄露") : msg("恢复默认") }), "ok");
     await fetchState();
   } else {
-    showInlineFeedback("rulesFeedback", "error", res.error || "设置失败");
+    showInlineFeedback("rulesFeedback", "error", engineText(res.error) || msg("设置失败"));
   }
 }
 
@@ -1603,7 +1600,7 @@ $("logSearch").addEventListener("input", (e) => {
 
 $("btnClearLogs").addEventListener("click", async () => {
   await apiPost("/api/logs/clear");
-  showToast("日志已清空");
+  showToast(msg("日志已清空"));
   await fetchState();
 });
 
@@ -1614,59 +1611,59 @@ async function patchConfig(patch, feedbackMsg) {
   else await fetchState();
   if (res.ok) {
     if (res.status === "paused_pending") {
-      showInlineFeedback("settingsFeedback", "info", `${feedbackMsg || "配置已保存"}（当前已手动暂停，恢复后将验证出口）`);
+      showInlineFeedback("settingsFeedback", "info", msg("{value}（当前已手动暂停，恢复后将验证出口）", { value: feedbackMsg || msg("配置已保存") }));
     } else {
-      showInlineFeedback("settingsFeedback", "ok", feedbackMsg || "配置已保存");
+      showInlineFeedback("settingsFeedback", "ok", feedbackMsg || msg("配置已保存"));
     }
   } else {
-    showInlineFeedback("settingsFeedback", "error", res.error || "配置保存失败");
+    showInlineFeedback("settingsFeedback", "error", engineText(res.error) || msg("配置保存失败"));
   }
   return res.ok;
 }
 
 $("cfgUseIsolatedCore").addEventListener("change", (e) =>
-  patchConfig({ useIsolatedCore: e.target.checked }, e.target.checked ? "已启用独立 Mihomo 模式" : "已切换至 Clash 兼容模式")
+  patchConfig({ useIsolatedCore: e.target.checked }, e.target.checked ? msg("已启用独立 Mihomo 模式") : msg("已切换至 Clash 兼容模式"))
 );
 $("cfgStrictMode").addEventListener("change", (e) =>
-  patchConfig({ strictMode: e.target.checked }, e.target.checked ? "已开启严格白名单" : "已切换兼容模式")
+  patchConfig({ strictMode: e.target.checked }, e.target.checked ? msg("已开启严格白名单") : msg("已切换兼容模式"))
 );
 $("cfgHardenCliEnv").addEventListener("change", (e) =>
-  patchConfig({ hardenCliEnv: e.target.checked }, e.target.checked ? "已启用 CLI 环境与时区加固" : "已关闭 CLI 环境加固")
+  patchConfig({ hardenCliEnv: e.target.checked }, e.target.checked ? msg("已启用 CLI 环境与时区加固") : msg("已关闭 CLI 环境加固"))
 );
 $("cfgDisableTelemetry").addEventListener("change", (e) =>
-  patchConfig({ disableNonEssentialTraffic: e.target.checked }, e.target.checked ? "已禁用 CLI 非必要遥测" : "已恢复默认遥测设置")
+  patchConfig({ disableNonEssentialTraffic: e.target.checked }, e.target.checked ? msg("已禁用 CLI 非必要遥测") : msg("已恢复默认遥测设置"))
 );
 $("cfgRelayUpdateDownloads").addEventListener("change", async (e) => {
   const box = e.target;
   const enabled = box.checked;
   const ok = await patchConfig(
     { relayUpdateDownloads: enabled },
-    enabled ? "已开启更新包高速中转分流（链式模式生效）" : "已关闭更新包高速中转，恢复走家宽出口"
+    enabled ? msg("已开启更新包高速中转分流（链式模式生效）") : msg("已关闭更新包高速中转，恢复走家宽出口")
   );
   if (!ok) box.checked = !enabled;
 });
 $("cfgAllowLocalMcp").addEventListener("change", (e) =>
-  patchConfig({ allowLocalMcp: e.target.checked }, e.target.checked ? "已放行本机回环 MCP" : "已关闭回环 MCP 直连")
+  patchConfig({ allowLocalMcp: e.target.checked }, e.target.checked ? msg("已放行本机回环 MCP") : msg("已关闭回环 MCP 直连"))
 );
 $("cfgAutoKill").addEventListener("change", async (e) => {
   const box = e.target;
   const enabled = box.checked;
   if (enabled) {
     const confirmed = await confirmAction({
-      title: "开启宿主机自动断连",
-      message: "开启后，ClaudeGuard 会读取宿主机 Clash 的连接列表，并主动断开绕过家宽链路的连接，可能影响其他应用。随时可在此处关闭。",
-      okText: "开启"
+      title: msg("开启宿主机自动断连"),
+      message: msg("开启后，ClaudeGuard 会读取宿主机 Clash 的连接列表，并主动断开绕过家宽链路的连接，可能影响其他应用。随时可在此处关闭。"),
+      okText: msg("开启")
     });
     if (!confirmed) {
       box.checked = false;
       return;
     }
   }
-  const ok = await patchConfig({ autoKillBypass: enabled }, enabled ? "已开启宿主机看门狗自动断连" : "已关闭自动断连");
+  const ok = await patchConfig({ autoKillBypass: enabled }, enabled ? msg("已开启宿主机看门狗自动断连") : msg("已关闭自动断连"));
   if (!ok) box.checked = !enabled;
 });
 $("cfgMaskSensitive").addEventListener("change", (e) =>
-  patchConfig({ maskSensitive: e.target.checked }, e.target.checked ? "已开启敏感 IP 打码" : "已关闭打码")
+  patchConfig({ maskSensitive: e.target.checked }, e.target.checked ? msg("已开启敏感 IP 打码") : msg("已关闭打码"))
 );
 
 // Segmented controls
@@ -1674,30 +1671,30 @@ $("segBindIface").addEventListener("click", async (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn || btn.classList.contains("active")) return;
   const mode = btn.dataset.value;
-  showInlineFeedback("settingsFeedback", "info", "正在更新物理网卡绑定策略...");
-  await patchConfig({ bindPhysicalIfaceMode: mode }, "物理网卡绑定策略已保存");
+  showInlineFeedback("settingsFeedback", "info", msg("正在更新物理网卡绑定策略..."));
+  await patchConfig({ bindPhysicalIfaceMode: mode }, msg("物理网卡绑定策略已保存"));
 });
 
 $("segExitMode").addEventListener("click", async (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn || btn.classList.contains("active")) return;
   const mode = btn.dataset.value;
-  await patchConfig({ exitPolicy: { mode } }, mode === "static" ? "已切换为静态 IP 锚定" : "已切换为动态非大陆模式");
+  await patchConfig({ exitPolicy: { mode } }, mode === "static" ? msg("已切换为静态 IP 锚定") : msg("已切换为动态非大陆模式"));
 });
 
 // Kernel install
 $("btnInstallKernel").addEventListener("click", async () => {
   const btn = $("btnInstallKernel");
-  await withBusyButton(btn, "下载中...", async () => {
-    showInlineFeedback("settingsFeedback", "info", "正在下载并校验内置 Mihomo 内核（可能需要数秒）...");
+  await withBusyButton(btn, msg("下载中..."), async () => {
+    showInlineFeedback("settingsFeedback", "info", msg("正在下载并校验内置 Mihomo 内核（可能需要数秒）..."));
     const res = await apiPost("/api/core/kernel/install");
     if (res.ok) {
       const ver = res.kernel?.version || "";
-      showInlineFeedback("settingsFeedback", "ok", `内置内核安装成功 ${ver}`);
-      showToast("内置内核安装成功", "ok");
+      showInlineFeedback("settingsFeedback", "ok", msg("内置内核安装成功 {ver}", { ver }));
+      showToast(msg("内置内核安装成功"), "ok");
       await loadProxySources(true);
     } else {
-      showInlineFeedback("settingsFeedback", "error", `内核下载失败：${res.error || "网络错误"}`);
+      showInlineFeedback("settingsFeedback", "error", msg("内核下载失败：{value}", { value: engineText(res.error) || msg("网络错误") }));
     }
     await fetchState();
   });
@@ -1705,7 +1702,7 @@ $("btnInstallKernel").addEventListener("click", async () => {
 
 // Proxy sources & residential node selection
 $("btnRefreshSources").addEventListener("click", async () => {
-  await withBusyButton($("btnRefreshSources"), "扫描中...", () => loadProxySources(false));
+  await withBusyButton($("btnRefreshSources"), msg("扫描中..."), () => loadProxySources(false));
 });
 
 async function applyProxySelection(patch, message) {
@@ -1726,10 +1723,10 @@ $("cfgProxySourceApp").addEventListener("change", async (e) => {
   if (current?.residentialNodeName) {
     pendingProxySource = appId === current.proxySourceApp ? null : appId;
     populateProxySourceControls(true);
-    showInlineFeedback("settingsFeedback", "info", pendingProxySource ? "请选择新来源的出口，保存后将一起切换。" : "");
+    showInlineFeedback("settingsFeedback", "info", pendingProxySource ? msg("请选择新来源的出口，保存后将一起切换。") : "");
     return;
   }
-  await applyProxySelection({ proxySourceApp: appId }, "代理来源已保存，请选择出口");
+  await applyProxySelection({ proxySourceApp: appId }, msg("代理来源已保存，请选择出口"));
 });
 
 async function applyProxyNode(name) {
@@ -1739,11 +1736,11 @@ async function applyProxyNode(name) {
   const hasAnchor = Boolean(pol?.hasAnchor || pol?.expectedCountry);
   const changingExit = Boolean(name) && (name !== cur?.residentialNodeName || Boolean(pendingProxySource));
   if (changingExit && pol?.mode === "static" && hasAnchor) {
-    const anchorDesc = [pol.expectedIp, pol.expectedCountry].filter(Boolean).join(" / ") || "已锁定";
+    const anchorDesc = [pol.expectedIp, pol.expectedCountry].filter(Boolean).join(" / ") || msg("已锁定");
     const confirmed = await confirmAction({
-      title: "确认更换静态出口并更新锚点",
-      message: `当前已锚定静态出口（${anchorDesc}）。切换到「${name}」并通过双源验证后，将更新静态 IP 与国家锚点；若验证失败则保留原出口与原锚点。`,
-      okText: "验证并切换"
+      title: msg("确认更换静态出口并更新锚点"),
+      message: msg("当前已锚定静态出口（{anchorDesc}）。切换到「{name}」并通过双源验证后，将更新静态 IP 与国家锚点；若验证失败则保留原出口与原锚点。", { anchorDesc, name }),
+      okText: msg("验证并切换")
     });
     if (!confirmed) {
       pendingProxySource = null;
@@ -1752,8 +1749,8 @@ async function applyProxyNode(name) {
     }
     patch.rebindAnchor = true;
   }
-  showInlineFeedback("settingsFeedback", "info", name ? "正在校验并应用所选出口..." : "正在清除出口...");
-  await applyProxySelection(patch, name ? `出口「${name}」已校验并保存` : "已清除出口，闸门保持关闭");
+  showInlineFeedback("settingsFeedback", "info", name ? msg("正在校验并应用所选出口...") : msg("正在清除出口..."));
+  await applyProxySelection(patch, name ? msg("出口「{name}」已校验并保存", { name }) : msg("已清除出口，闸门保持关闭"));
 }
 
 $("cfgResidentialNodeSelect").addEventListener("change", (e) => {
@@ -1786,15 +1783,15 @@ $("cfgResidentialNodeCustom").addEventListener("keydown", (e) => {
 // Dual-source reanchor
 $("btnReanchorSettings").addEventListener("click", async () => {
   const btn = $("btnReanchorSettings");
-  await withBusyButton(btn, "双源校验中...", async () => {
-    showInlineFeedback("settingsFeedback", "info", "正在通过双独立来源交叉验证出口 IP 并重新锚定...");
+  await withBusyButton(btn, msg("双源校验中..."), async () => {
+    showInlineFeedback("settingsFeedback", "info", msg("正在通过双独立来源交叉验证出口 IP 并重新锚定..."));
     const res = await apiPost("/api/exit/reanchor");
     if (res.ok) {
-      const msg = `锚点已更新：${res.ip || "-"} (${res.country || "-"}${res.timezone ? " · " + res.timezone : ""})`;
-      showInlineFeedback("settingsFeedback", "ok", msg);
-      showToast("出口锚点已更新", "ok");
+      const feedbackText = msg("锚点已更新：{value} ({value2}{value3})", { value: res.ip || "-", value2: res.country || "-", value3: res.timezone ? " · " + res.timezone : "" });
+      showInlineFeedback("settingsFeedback", "ok", feedbackText);
+      showToast(msg("出口锚点已更新"), "ok");
     } else {
-      showInlineFeedback("settingsFeedback", "error", `重新锚定失败：${res.error || "双源校验未通过"}`);
+      showInlineFeedback("settingsFeedback", "error", msg("重新锚定失败：{value}", { value: engineText(res.error) || msg("双源校验未通过") }));
     }
     await fetchState();
   });
@@ -1804,63 +1801,54 @@ $("btnReanchorSettings").addEventListener("click", async () => {
 $("btnCopyClaudeCmd").addEventListener("click", async () => {
   const cmd = $("claudeCodeCmd").textContent || "";
   const ok = await copyText(cmd);
-  showToast(ok ? "已复制终端启动命令" : "复制失败", ok ? "ok" : "error");
+  showToast(ok ? msg("已复制终端启动命令") : msg("复制失败"), ok ? "ok" : "error");
 });
 
 $("btnRemoveAlias").addEventListener("click", async () => {
   const btn = $("btnRemoveAlias");
   const confirmed = await confirmAction({
-    title: "撤销 ~/.zshrc 写入",
-    message: "仅删除 ClaudeGuard 写入的配置块并保留其余内容。如果该块在写入后被手动改动，将拒绝删除并提示手动处理。",
-    okText: "撤销"
+    title: msg("撤销 ~/.zshrc 写入"),
+    message: msg("仅删除 ClaudeGuard 写入的配置块并保留其余内容。如果该块在写入后被手动改动，将拒绝删除并提示手动处理。"),
+    okText: msg("撤销")
   });
   if (!confirmed) return;
-  await withBusyButton(btn, "撤销中...", async () => {
+  await withBusyButton(btn, msg("撤销中..."), async () => {
     const res = await apiPost("/api/install-zsh-alias", { remove: true, confirm: true });
-    showInlineFeedback("settingsFeedback", res.ok ? "ok" : "error", res.ok ? "已撤销 ~/.zshrc 中的 ClaudeGuard 配置块" : `撤销失败：${res.error || "未知错误"}`);
+    showInlineFeedback("settingsFeedback", res.ok ? "ok" : "error", res.ok ? msg("已撤销 ~/.zshrc 中的 ClaudeGuard 配置块") : msg("撤销失败：{value}", { value: engineText(res.error) || msg("未知错误") }));
   });
 });
 
 $("btnInstallAlias").addEventListener("click", async () => {
   const btn = $("btnInstallAlias");
   const confirmed = await confirmAction({
-    title: "写入 ~/.zshrc",
-    message: "将在 ~/.zshrc 末尾追加（或更新）ClaudeGuard 的 claudeg 函数配置块，并保存恢复记录。不会改动块之外的内容，可随时撤销。",
-    okText: "写入"
+    title: msg("写入 ~/.zshrc"),
+    message: msg("将在 ~/.zshrc 末尾追加（或更新）ClaudeGuard 的 claudeg 函数配置块，并保存恢复记录。不会改动块之外的内容，可随时撤销。"),
+    okText: msg("写入")
   });
   if (!confirmed) return;
-  await withBusyButton(btn, "写入中...", async () => {
+  await withBusyButton(btn, msg("写入中..."), async () => {
     const res = await apiPost("/api/install-zsh-alias", { confirm: true });
     if (res.ok) {
-      const msg = `已写入 ${res.path || "~/.zshrc"}，新开终端或 source ~/.zshrc 后运行 claudeg 即可生效。`;
-      showInlineFeedback("settingsFeedback", "ok", msg);
-      showToast("已写入 ~/.zshrc", "ok");
+      const feedbackText = msg("已写入 {value}，新开终端或 source ~/.zshrc 后运行 claudeg 即可生效。", { value: res.path || "~/.zshrc" });
+      showInlineFeedback("settingsFeedback", "ok", feedbackText);
+      showToast(msg("已写入 ~/.zshrc"), "ok");
     } else {
-      showInlineFeedback("settingsFeedback", "error", `写入失败：${res.error || "未知错误"}`);
+      showInlineFeedback("settingsFeedback", "error", msg("写入失败：{value}", { value: engineText(res.error) || msg("未知错误") }));
     }
   });
 });
 
 /* ==================== Setup Wizard ==================== */
 const SETUP_CUSTOM_SOURCES = { yaml: "本地 YAML 文件", manual: "手动代理", local: "本机代理服务" };
-const SETUP_SOURCE_KEYS = { yaml: "sourceYaml", manual: "sourceManual", local: "sourceLocal" };
-const SETUP_KIND_KEYS = { residential: "kindResidential", chained: "kindChained", datacenter: "kindDatacenter" };
+const SETUP_KINDS = { residential: "住宅", chained: "链式", datacenter: "机房" };
 
-function setupDetail(summaryKey, detail) {
-  const summary = L(summaryKey);
+function setupDetail(summarySource, detail) {
+  const summary = msg(summarySource);
   if (!detail) return summary;
-  return globalThis.GuardLocale.language() === "en" ? `${summary} — ${detail}` : detail;
+  return language() === "zh-CN" ? detail : `${summary} — ${detail}`;
 }
 
-function applyLocale() {
-  $("setupDialog").lang = globalThis.GuardLocale.language();
-  document.querySelectorAll("[data-i18n]").forEach((el) => {
-    el.textContent = L(el.dataset.i18n);
-  });
-  document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
-    el.setAttribute("aria-label", L(el.dataset.i18nAriaLabel));
-  });
-}
+
 const SETUP_APP_LABELS = {
   claudeCode: "Claude Code", claudeDesktop: "Claude Desktop", edge: "Edge", chrome: "Chrome", helm: "Helm"
 };
@@ -1869,7 +1857,7 @@ const setup = {
   rebindAnchor: false, token: 0, busy: false, previewing: false, fileText: ""
 };
 let setupAutoOpened = false;
-applyLocale();
+
 
 function setupIsCustom() {
   return Object.hasOwn(SETUP_CUSTOM_SOURCES, setup.source);
@@ -1881,7 +1869,7 @@ function setupForcedSingle() {
 
 function setupSourceLabel() {
   if (!setup.source) return "";
-  if (setupIsCustom()) return L(SETUP_SOURCE_KEYS[setup.source]);
+  if (setupIsCustom()) return msg(SETUP_CUSTOM_SOURCES[setup.source]);
   return (proxySourcesCache?.sources || []).find((x) => x.appId === setup.source)?.appName || setup.source;
 }
 
@@ -1905,15 +1893,15 @@ function setupInvalidate() {
   }
 }
 
-function showSetupFeedback(kind, msg) {
+function showSetupFeedback(kind, feedbackText) {
   const el = $("setupFeedback");
-  if (!msg) {
+  if (!feedbackText) {
     el.className = "inline-feedback hidden";
     el.textContent = "";
     return;
   }
   el.className = `inline-feedback ${kind === "ok" ? "is-ok" : kind === "error" ? "is-error" : "is-info"}`;
-  el.textContent = msg;
+  el.textContent = feedbackText;
 }
 
 function setupMaxBodyBytes() {
@@ -1925,7 +1913,7 @@ function setupPayloadTooLarge(payload) {
 }
 
 function setupSizeMessage() {
-  return L("tooLarge", { kb: Math.floor(setupMaxBodyBytes() / 1024) });
+  return msg("导入内容超过 {kb} KB 上限，请精简后重试", { kb: Math.floor(setupMaxBodyBytes() / 1024) });
 }
 
 function setupInputPayload() {
@@ -1940,14 +1928,14 @@ function setupInputPayload() {
 function renderSetupChecks() {
   const ker = appState?.systemHealth?.kernel || proxySourcesCache?.kernel;
   const chip = $("setupKernelChip");
-  chip.textContent = ker?.ready ? L("kernelReady") : ker ? L("kernelNotReady") : L("kernelDetecting");
+  chip.textContent = ker?.ready ? msg("Mihomo 内核就绪") : ker ? msg("Mihomo 内核未就绪") : msg("内核检测中");
   chip.className = `chip ${ker?.ready ? "chip-ok" : ker ? "chip-warn" : "chip-neutral"}`;
   $("btnSetupInstallKernel").classList.toggle("hidden", !ker || ker.ready);
   const installed = appState?.claudeInstalled || {};
   document.querySelectorAll("#setupChecks [data-app]").forEach((el) => {
     const key = el.dataset.app;
     const has = Boolean(installed[key]);
-    el.textContent = L(has ? "appInstalled" : "appMissing", { name: SETUP_APP_LABELS[key] || key });
+    el.textContent = msg(has ? "{name} 已安装" : "{name} 未安装", { name: SETUP_APP_LABELS[key] || key });
     el.className = `chip ${has ? "chip-ok" : "chip-neutral"}`;
   });
   renderSetupApply();
@@ -1955,11 +1943,11 @@ function renderSetupChecks() {
 
 function renderSetupSources() {
   const sel = $("setupSource");
-  const options = [new Option(L("chooseSource"), "")];
+  const options = [new Option(msg("请选择来源"), "")];
   for (const src of proxySourcesCache?.sources || []) {
-    options.push(new Option(L("sourceNodes", { name: src.appName, count: src.nodeCount }), src.appId));
+    options.push(new Option(msg("{name}（{count} 节点）", { name: src.appName, count: src.nodeCount }), src.appId));
   }
-  for (const id of Object.keys(SETUP_CUSTOM_SOURCES)) options.push(new Option(L(SETUP_SOURCE_KEYS[id]), id));
+  for (const id of Object.keys(SETUP_CUSTOM_SOURCES)) options.push(new Option(msg(SETUP_CUSTOM_SOURCES[id]), id));
   sel.replaceChildren(...options);
   if (!options.some((o) => o.value === setup.source)) {
     setup.source = "";
@@ -1975,9 +1963,9 @@ function renderSetupNodes() {
     const diff = (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9);
     return diff || String(a.name).localeCompare(String(b.name));
   });
-  const options = [new Option(setup.source ? L("chooseNode") : L("chooseSourceFirst"), "")];
+  const options = [new Option(setup.source ? msg("请选择出口节点") : msg("请先选择来源"), "")];
   for (const n of nodes) {
-    const kind = L(SETUP_KIND_KEYS[n.kind] || "kindOther");
+    const kind = msg(SETUP_KINDS[n.kind] || "节点");
     options.push(new Option(`[${kind}] ${n.name}${n.serverMasked ? ` · ${n.serverMasked}` : ""}`, n.name));
   }
   sel.replaceChildren(...options);
@@ -1999,17 +1987,17 @@ function renderSetupTopology() {
   });
   const chosen = setupAvailableNodes().find((n) => n.name === setup.nodeName);
   let hint = "";
-  if (forced) hint = L("hintForcedSingle");
-  else if (setup.source && !chainOk) hint = L("hintNeedRelay");
-  else if (setup.single && chosen?.hasDialer) hint = L("hintDialer");
-  else if (!setup.single) hint = L("hintChain");
+  if (forced) hint = msg("手动或本机代理没有中转节点，只能使用普通代理。");
+  else if (setup.source && !chainOk) hint = msg("链式代理需要来源里还有另一个不依赖前置代理的中转节点。");
+  else if (setup.single && chosen?.hasDialer) hint = msg("所选节点依赖前置代理，不能作为普通代理出口，请改用链式代理或换一个节点。");
+  else if (!setup.single) hint = msg("流量先经中转节点，再到出口节点。");
   $("setupTopologyHint").textContent = hint;
 }
 
 function renderSetupRoute() {
-  const source = setupSourceLabel() || L("notSelected");
-  const exit = setup.nodeName || L("notSelected");
-  $("setupRoute").textContent = L(setup.single ? "routeSingle" : "routeChain", { source, exit });
+  const source = setupSourceLabel() || msg("未选择");
+  const exit = setup.nodeName || msg("未选择");
+  $("setupRoute").textContent = msg(setup.single ? "来源 {source} → 出口 {exit}" : "来源 {source} → 中转 → 出口 {exit}", { source, exit });
 }
 
 function setupNeedsAnchorRebind() {
@@ -2037,7 +2025,7 @@ function renderSetupAnchorNotice() {
   }
   const pol = appState?.config?.exitPolicy || {};
   const anchor = [pol.expectedIp, pol.expectedCountry].filter(Boolean).join(" / ") || "-";
-  $("setupAnchorHint").textContent = L("rebindAnchorHint", { anchor });
+  $("setupAnchorHint").textContent = msg("当前已锚定静态出口（{anchor}）。切换出口并通过双源验证后，将改绑为新出口的 IP 与国家；若验证失败将保留原配置。", { anchor });
   $("setupRebindAnchor").checked = setup.rebindAnchor;
   $("setupRebindAnchor").disabled = setup.busy;
 }
@@ -2055,7 +2043,7 @@ function renderSetupApply() {
   );
   const chosen = setupAvailableNodes().find((n) => n.name === setup.nodeName);
   $("btnSetupApply").disabled = !ready || (setup.single && Boolean(chosen?.hasDialer));
-  $("btnSetupApply").textContent = setup.busy ? L("applyBusy") : L("applyLabel");
+  $("btnSetupApply").textContent = setup.busy ? msg("验证中...") : msg("验证并保存");
   $("btnSetupCancel").disabled = setup.busy;
 }
 
@@ -2114,7 +2102,7 @@ async function runSetupPreview() {
   }
   const token = ++setup.token;
   setup.previewing = true;
-  showSetupFeedback("info", L("reading"));
+  showSetupFeedback("info", msg("正在读取节点..."));
   renderSetupAll();
   const res = await apiPost("/api/setup/preview", payload);
   if (token !== setup.token) return;
@@ -2122,11 +2110,11 @@ async function runSetupPreview() {
   if (res.ok && Array.isArray(res.nodes)) {
     setup.nodes = res.nodes;
     setup.nodeName = setupForcedSingle() && res.nodes.length === 1 ? res.nodes[0].name : "";
-    showSetupFeedback("ok", L("readOk", { count: res.nodes.length }));
+    showSetupFeedback("ok", msg("读取到 {count} 个可用节点，请选择出口节点", { count: res.nodes.length }));
   } else {
     setup.nodes = [];
     setup.nodeName = "";
-    showSetupFeedback("error", setupDetail("readFailed", res.error));
+    showSetupFeedback("error", setupDetail("读取失败", engineText(res.error)));
   }
   renderSetupAll();
 }
@@ -2146,19 +2134,19 @@ async function applySetup() {
     return;
   }
   setup.busy = true;
-  showSetupFeedback("info", L("applying"));
+  showSetupFeedback("info", msg("正在启动核心并验证出口，请稍候..."));
   renderSetupAll();
   const res = await apiPost("/api/setup/apply", payload);
   setup.busy = false;
   if (res.state) renderState(res.state);
   if (res.ok) {
     closeSetup();
-    showToast(res.status === "paused_pending" ? L("savedPaused") : L("saved"), "ok");
+    showToast(res.status === "paused_pending" ? msg("已保存（当前处于手动暂停，恢复后将启用出口）") : msg("已保存，出口验证通过"), "ok");
     await fetchState();
     loadProxySources(true);
     return;
   }
-  showSetupFeedback("error", setupDetail("applyFailed", res.error));
+  showSetupFeedback("error", setupDetail("验证失败，已保留原配置", engineText(res.error)));
   renderSetupAll();
 }
 
@@ -2246,7 +2234,7 @@ $("setupFile").addEventListener("change", async (e) => {
     text = await file.text();
   } catch {
     if (token !== setup.token) return;
-    showSetupFeedback("error", L("fileFailed"));
+    showSetupFeedback("error", msg("文件读取失败，请重新选择 YAML 文件"));
     renderSetupAll();
     return;
   }
@@ -2264,7 +2252,7 @@ for (const id of ["setupEndpointType", "setupHost", "setupPort"]) {
 }
 
 $("btnSetupRescan").addEventListener("click", async () => {
-  await withBusyButton($("btnSetupRescan"), L("detecting"), async () => {
+  await withBusyButton($("btnSetupRescan"), msg("检测中..."), async () => {
     await Promise.all([loadProxySources(true), fetchState()]);
     renderSetupSources();
     renderSetupAll();
@@ -2272,10 +2260,10 @@ $("btnSetupRescan").addEventListener("click", async () => {
 });
 
 $("btnSetupInstallKernel").addEventListener("click", async () => {
-  await withBusyButton($("btnSetupInstallKernel"), L("downloading"), async () => {
-    showSetupFeedback("info", L("kernelInstalling"));
+  await withBusyButton($("btnSetupInstallKernel"), msg("下载中..."), async () => {
+    showSetupFeedback("info", msg("正在下载并校验内置 Mihomo 内核..."));
     const res = await apiPost("/api/core/kernel/install");
-    showSetupFeedback(res.ok ? "ok" : "error", res.ok ? L("kernelInstalled") : L("kernelFailed", { detail: res.error || L("networkError") }));
+    showSetupFeedback(res.ok ? "ok" : "error", res.ok ? msg("内置内核安装成功") : msg("内核下载失败：{detail}", { detail: engineText(res.error) || msg("网络错误") }));
     await Promise.all([loadProxySources(true), fetchState()]);
     renderSetupAll();
   });
@@ -2299,6 +2287,18 @@ function connectStream() {
     setTimeout(connectStream, 2000);
   };
 }
+
+window.addEventListener("guardlanguagechange", () => {
+  $("pageTitle").textContent = msg(TAB_TITLE_MAP[activeTab]);
+  lastAuditKey = lastDiagnoseKey = lastChainDomainsKey = "";
+  if (appState) renderState(appState, true);
+  else renderLaunchpad(null);
+  if (proxySourcesCache) populateProxySourceControls(true);
+  if ($("setupDialog").open) {
+    renderSetupSources();
+    renderSetupAll();
+  }
+});
 
 renderLaunchpad(null);
 fetchState().then(() => {

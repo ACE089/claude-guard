@@ -1,91 +1,93 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-await import("../ui/locale.js");
-const { language, t, catalogs } = globalThis.GuardLocale;
-const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
-const app = fs.readFileSync(path.join(root, "ui/app.js"), "utf8");
+const read = file => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8");
+const html = read("ui/index.html");
+const app = read("ui/app.js");
+const scripts = ["static-messages.js", "dynamic-messages.js", "engine-messages.js", "locale.js"];
 
-test("English tags map to en and every other tag falls back to Chinese", () => {
-  for (const tag of ["en", "en-US", "EN-gb"]) assert.equal(language(tag), "en");
-  for (const tag of ["zh-CN", "zh-TW", "fr-FR", "", "english", "enx-US"]) assert.equal(language(tag), "zh-CN");
-  assert.equal(language(undefined), language(globalThis.navigator?.language ?? ""));
+function load(localStorage) {
+  const context = vm.createContext({ localStorage, navigator: { language: "ja-JP" } });
+  for (const file of scripts) vm.runInContext(read("ui/" + file), context);
+  return context;
+}
+
+test("system, overrides and unavailable storage", () => {
+  let saved = "invalid";
+  const storage = { getItem: () => saved, setItem: (_, value) => { saved = value; } };
+  const { GuardLocale: ui, navigator } = load(storage);
+  assert.equal(ui.preference(), "system");
+  assert.equal(ui.language(), "ja");
+  navigator.language = "ko-KR";
+  assert.equal(ui.language(), "ko");
+  ui.setPreference("en");
+  assert.equal(load(storage).GuardLocale.language(), "en");
+  ui.setPreference("invalid");
+  assert.equal(ui.language(), "en");
+  ui.setPreference("system");
+  assert.equal(ui.language(), "ko");
+  const blocked = load({ getItem() { throw Error(); }, setItem() { throw Error(); } }).GuardLocale;
+  blocked.setPreference("zh-CN");
+  assert.equal(blocked.language(), "zh-CN");
+  for (const tag of ["english", "fr", "zh-TW", ""]) assert.equal(ui.language(tag), "zh-CN");
+  assert.equal(ui.language("EN_GB"), "en");
 });
 
-test("the two catalogs have the same keys and placeholders", () => {
-  const zh = catalogs["zh-CN"];
-  const en = catalogs.en;
-  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
-  const placeholders = (text) => (text.match(/\{\w+\}/g) || []).sort();
-  for (const key of Object.keys(zh)) assert.deepEqual(placeholders(en[key]), placeholders(zh[key]), key);
+test("named values are literal, engine messages match completely, unknown data is untouched", () => {
+  const { GuardLocale: ui } = load();
+  const raw = "$& <b>{second}</b>";
+  assert.equal(ui.msg("{first} {second}", { first: raw, second: 1 }), raw + " 1");
+  assert.equal(ui.msg("constructor"), "constructor");
+  ui.setPreference("en");
+  const text = "独立核心链式通道异常（chain=abc，relay=$1）";
+  assert.match(ui.detail(text), /chain=abc, relay=\$1/);
+  assert.equal(ui.detail("prefix " + text), "prefix " + text);
+  assert.equal(ui.detail(text + " suffix"), text + " suffix");
+  assert.notEqual(ui.msg("界面语言"), "界面语言");
 });
 
-test("lookups use the requested language, fall back to Chinese and then to the key", () => {
-  assert.equal(t("cancel", {}, "zh-CN"), "取消");
-  assert.equal(t("cancel", {}, "en-US"), "Cancel");
-  assert.equal(t("cancel", {}, "fr"), "取消");
-  const saved = catalogs.en.cancel;
-  delete catalogs.en.cancel;
-  try {
-    assert.equal(t("cancel", {}, "en"), "取消");
-  } finally {
-    catalogs.en.cancel = saved;
+test("all authored Chinese copy has three translations with matching placeholders", () => {
+  const context = load();
+  const catalogs = [context.GuardStaticMessages, context.GuardDynamicMessages, context.GuardEngineMessages];
+  const known = new Set();
+  const fields = text => (text.match(/\{\w+\}/g) || []).sort();
+  // A message that lives in two catalogs is translated twice and the copies drift apart.
+  const homes = new Map();
+  for (const [name, catalog] of [["static", catalogs[0]], ["dynamic", catalogs[1]], ["engine", catalogs[2]]]) {
+    for (const source of Object.keys(catalog)) {
+      if (homes.has(source)) assert.fail(`${source} is in both ${homes.get(source)} and ${name}`);
+      homes.set(source, name);
+    }
   }
-  assert.equal(t("no-such-key", {}, "en"), "no-such-key");
+  for (const catalog of catalogs) {
+    for (const [source, translations] of Object.entries(catalog)) {
+      known.add(source);
+      assert.equal(translations.length, 3, source);
+      for (const text of translations) {
+        assert.ok(text.trim(), source);
+        assert.deepEqual(fields(text), fields(source), source);
+      }
+    }
+  }
+  const check = text => {
+    if (/[一-鿿]/.test(text) && !["简体中文", "日本語"].includes(text)) assert.ok(known.has(text), text);
+  };
+  for (const match of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/>([^<>]+)<|(?:title|aria-label|placeholder|alt)="([^"]+)"/g)) {
+    check((match[1] || match[2]).trim());
+  }
+  for (const [, literal] of app.matchAll(/\bmsg\(\s*("(?:[^"\\]|\\.)*")/g)) check(JSON.parse(literal));
 });
 
-test("values are inserted literally", () => {
-  const out = t("sourceNodes", { name: "$& <img src=x onerror=1> {count}", count: "$1" }, "en");
-  assert.equal(out, "$& <img src=x onerror=1> {count} ($1 nodes)");
-  assert.equal(t("routeChain", { source: "{exit}", exit: "x" }, "zh-CN"), "来源 {exit} → 中转 → 出口 x");
-  assert.equal(t("appMissing", {}, "en"), "{name} not installed");
-});
-
-test("the plain script writes text only, never HTML", () => {
-  const source = fs.readFileSync(path.join(root, "ui/locale.js"), "utf8");
-  assert.equal(/innerHTML|insertAdjacentHTML|document\.write/.test(source), false);
-});
-
-test("every data-i18n key in the page exists and the Chinese fallback text matches", () => {
-  const zh = catalogs["zh-CN"];
-  const leaf = [...html.matchAll(/<(\w+)([^>]*)\sdata-i18n="(\w+)"([^>]*)>([^<]*)</g)];
-  assert.ok(leaf.length >= 20);
-  for (const [, , , key, , text] of leaf) {
-    assert.ok(Object.hasOwn(zh, key), key);
-    assert.equal(text.trim(), zh[key], key);
+test("plain scripts ship with the panel and the translator only writes text", () => {
+  const build = read("build.sh");
+  let prior = -1;
+  for (const file of [...scripts, "app.js"]) {
+    const position = html.indexOf('src="/' + file + '"');
+    assert.ok(position > prior && build.includes(file), file);
+    prior = position;
   }
-  for (const [, key] of html.matchAll(/data-i18n-aria-label="(\w+)"/g)) assert.ok(Object.hasOwn(zh, key), key);
-  for (const [, label, key] of html.matchAll(/aria-label="([^"]+)"\s+data-i18n-aria-label="(\w+)"/g)) {
-    assert.equal(label, zh[key], key);
-  }
-  assert.ok(html.indexOf('src="/locale.js"') < html.indexOf('src="/app.js"'));
-  const wizard = html.split('id="setupDialog"')[1].split('</dialog>')[0];
-  for (const key of ["exitStatic", "exitDynamic", "topologyPlain", "topologyChain"]) {
-    assert.ok(wizard.includes('data-i18n="' + key + '"'), key);
-  }
-  assert.equal(html.split('data-i18n="exitStatic"').length - 1, 1);
-});
-
-test("every key used by the wizard code exists", () => {
-  const zh = catalogs["zh-CN"];
-  const used = new Set();
-  for (const [, first, second] of app.matchAll(/\bL\((?:[^"()]*?"(\w+)")(?:[^"()]*?"(\w+)")?/g)) {
-    used.add(first);
-    if (second) used.add(second);
-  }
-  for (const block of app.matchAll(/const SETUP_(?:SOURCE|KIND)_KEYS = \{([^}]*)\}/g)) {
-    for (const [, key] of block[1].matchAll(/:\s*"(\w+)"/g)) used.add(key);
-  }
-  assert.ok(used.size >= 30);
-  for (const key of used) assert.ok(Object.hasOwn(zh, key), key);
-});
-
-test("the build copies the locale script and the page has no fixed system language", () => {
-  assert.match(fs.readFileSync(path.join(root, "build.sh"), "utf8"), /\{index\.html,locale\.js,app\.js,styles\.css\}/);
-  assert.equal(/toLocale\w*\("zh-CN"/.test(app), false);
-  assert.equal(/en-US · TZ/.test(app), false);
+  assert.doesNotMatch(read("ui/locale.js"), /innerHTML|insertAdjacentHTML|document\.write/);
+  assert.doesNotMatch(html, /data-i18n/);
 });
